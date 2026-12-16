@@ -1,0 +1,28 @@
+name: Nebula Overnight AI Team
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 2 * * *"
+
+permissions:
+  contents: write
+
+jobs:
+  evolve-nebula:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run AI team on Nebula.cpp
+        env:
+          OPENROUTER: ${{ secrets.OPENROUTER }}
+          GROQ: ${{ secrets.GROQ }}
+          GEMINI: ${{ secrets.GEMINI }}
+        run: python ai_team.py
