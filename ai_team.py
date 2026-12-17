@@ -12,7 +12,7 @@ PROVIDERS = [
     (
         "GROQ",
         "https://api.groq.com/openai/v1/chat/completions",
-        "llama-3.3-70b-versatile",
+        "openai/gpt-oss-20b",
     ),
 ]
 
@@ -41,7 +41,7 @@ def call_openai_compat(env_name: str, url: str, model: str) -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=45) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             msg = data["choices"][0]["message"]
             reply = (msg.get("content") or msg.get("reasoning") or "").strip()
@@ -59,7 +59,7 @@ def call_gemini() -> str:
         return "GEMINI: missing"
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.8-flash:generateContent?key={key}"
+        f"gemini-3.5-flash-lite:generateContent?key={key}"
     )
     payload = json.dumps(
         {"contents": [{"parts": [{"text": "Reply with OK only."}]}]}
@@ -74,7 +74,7 @@ def call_gemini() -> str:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=20) as resp:
+        with urllib.request.urlopen(req, timeout=45) as resp:
             data = json.loads(resp.read().decode("utf-8"))
             parts = data["candidates"][0]["content"].get("parts", [])
             text = (parts[0].get("text") if parts else "") or ""
