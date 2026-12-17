@@ -18,14 +18,14 @@ PROVIDERS = [
 
 
 def call_openai_compat(env_name: str, url: str, model: str) -> str:
-    key = os.environ.get(env_name, "").strip()
+    key = (os.environ.get(env_name) or "").strip()
     if not key:
         return f"{env_name}: missing"
     payload = json.dumps(
         {
             "model": model,
             "messages": [{"role": "user", "content": "Reply with OK only."}],
-            "max_tokens": 10,
+            "max_tokens": 100,
         }
     ).encode("utf-8")
     req = urllib.request.Request(
@@ -36,13 +36,15 @@ def call_openai_compat(env_name: str, url: str, model: str) -> str:
             "Content-Type": "application/json",
             "HTTP-Referer": "https://github.com",
             "X-Title": "Nebula",
+            "User-Agent": "NebulaChess/1.0",
         },
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            reply = data["choices"][0]["message"]["content"].strip()
+            msg = data["choices"][0]["message"]
+            reply = (msg.get("content") or msg.get("reasoning") or "").strip()
             return f"{env_name}: connected ({reply})"
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")[:120]
@@ -52,12 +54,12 @@ def call_openai_compat(env_name: str, url: str, model: str) -> str:
 
 
 def call_gemini() -> str:
-    key = os.environ.get("GEMINI", "").strip()
+    key = (os.environ.get("GEMINI") or "").strip()
     if not key:
         return "GEMINI: missing"
     url = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-2.5-flash:generateContent?key={key}"
+        f"gemini-3.8-flash:generateContent?key={key}"
     )
     payload = json.dumps(
         {"contents": [{"parts": [{"text": "Reply with OK only."}]}]}
@@ -65,14 +67,18 @@ def call_gemini() -> str:
     req = urllib.request.Request(
         url,
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "User-Agent": "NebulaChess/1.0",
+        },
         method="POST",
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
-            text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
-            return f"GEMINI: connected ({text})"
+            parts = data["candidates"][0]["content"].get("parts", [])
+            text = (parts[0].get("text") if parts else "") or ""
+            return f"GEMINI: connected ({text.strip()})"
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", errors="ignore")[:120]
         return f"GEMINI: HTTP {e.code} ({body})"
