@@ -16,6 +16,12 @@ PROVIDERS = [
     ),
 ]
 
+GEMINI_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-3.8-flash",
+]
+
 
 def call_openai_compat(env_name: str, url: str, model: str) -> str:
     key = (os.environ.get(env_name) or "").strip()
@@ -57,33 +63,39 @@ def call_gemini() -> str:
     key = (os.environ.get("GEMINI") or "").strip()
     if not key:
         return "GEMINI: missing"
-    url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.5-flash-lite:generateContent?key={key}"
-    )
     payload = json.dumps(
         {"contents": [{"parts": [{"text": "Reply with OK only."}]}]}
     ).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "NebulaChess/1.0",
-        },
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            parts = data["candidates"][0]["content"].get("parts", [])
-            text = (parts[0].get("text") if parts else "") or ""
-            return f"GEMINI: connected ({text.strip()})"
-    except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", errors="ignore")[:120]
-        return f"GEMINI: HTTP {e.code} ({body})"
-    except Exception as e:
-        return f"GEMINI: error ({e})"
+    last_err = ""
+    for model in GEMINI_MODELS:
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent?key={key}"
+        )
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "User-Agent": "NebulaChess/1.0",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=45) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                parts = data["candidates"][0]["content"].get("parts", [])
+                text = (parts[0].get("text") if parts else "") or ""
+                return f"GEMINI ({model}): connected ({text.strip()})"
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="ignore")[:120]
+            last_err = f"GEMINI ({model}): HTTP {e.code} ({body})"
+            if e.code in (429, 503):
+                continue
+            return last_err
+        except Exception as e:
+            last_err = f"GEMINI ({model}): error ({e})"
+    return last_err
 
 
 def main() -> None:
