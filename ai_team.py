@@ -12,7 +12,7 @@ PROVIDERS = [
     (
         "GROQ",
         "https://api.groq.com/openai/v1/chat/completions",
-        "openai/gpt-oss-20b",
+        "qwen/qwen3.8-27b",
     ),
 ]
 
@@ -20,6 +20,7 @@ GEMINI_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
     "gemini-3.8-flash",
+    "gemini-3.1-flash-lite",
 ]
 
 
