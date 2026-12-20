@@ -27,3 +27,11 @@ jobs:
           GROQ: ${{ secrets.GROQ }}
           GEMINI: ${{ secrets.GEMINI }}
         run: python -u ai_team.py
+
+      - name: Commit updated Nebula.cpp
+        run: |
+          git config user.name "nebula-bot"
+          git config user.email "nebula-bot@users.noreply.github.com"
+          git add Nebula.cpp
+          git diff --cached --quiet || git commit -m "chore: evolve Nebula.cpp"
+          git push
