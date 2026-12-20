@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: nebula-evolve
+  cancel-in-progress: false
+
 jobs:
   evolve:
     runs-on: ubuntu-latest
@@ -28,6 +32,11 @@ jobs:
           GROQ: ${{ secrets.GROQ }}
         run: python -u ai_team.py
 
+      - name: Verify build and move smoke test
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror Nebula.cpp -o nebula
+          printf "e2e4\nquit\n" | ./nebula | grep -q "Nebula:"
+
       - name: Commit updated Nebula.cpp and VERSION
         run: |
           git config user.name "github-actions[bot]"
@@ -36,5 +45,6 @@ jobs:
           if ! git diff --cached --quiet; then
             VER="$(cat VERSION 2>/dev/null || echo 'dev')"
             git commit -m "chore: evolve Nebula.cpp (${VER})"
+            git pull --rebase --autostash origin HEAD
             git push
           fi
