@@ -1,37 +1,40 @@
 name: Nebula Overnight AI Team
 
 on:
-  workflow_dispatch:
   schedule:
-    - cron: "0 2 * * *"
+    - cron: '0,20,40 21,22,23 * * *'   # 12:00 AM - 2:40 AM Erbil (every 20 min)
+    - cron: '0 0 * * *'                  # 3:00 AM Erbil
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  evolve-nebula:
+  evolve:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
+      - name: Set up Python 3.11
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: '3.11'
 
-      - name: Run AI team on Nebula.cpp
+      - name: Run AI team and compile check
         env:
-          PYTHONUNBUFFERED: "1"
+          GEMINI: ${{ secrets.GEMINI }}
           OPENROUTER: ${{ secrets.OPENROUTER }}
           GROQ: ${{ secrets.GROQ }}
-          GEMINI: ${{ secrets.GEMINI }}
         run: python -u ai_team.py
 
-      - name: Commit updated Nebula.cpp
+      - name: Commit updated Nebula.cpp and VERSION
         run: |
-          git config user.name "nebula-bot"
-          git config user.email "nebula-bot@users.noreply.github.com"
-          git add Nebula.cpp
-          git diff --cached --quiet || git commit -m "chore: evolve Nebula.cpp"
-          git push
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Nebula.cpp VERSION
+          if ! git diff --cached --quiet; then
+            VER="$(cat VERSION 2>/dev/null || echo 'dev')"
+            git commit -m "chore: evolve Nebula.cpp (${VER})"
+            git push
+          fi
