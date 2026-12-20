@@ -70,9 +70,13 @@ PieceType char_to_promo(char ch) {
 
 std::string trim(const std::string& s) {
     size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
     size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
     return s.substr(start, end - start);
 }
 
@@ -99,7 +103,9 @@ struct Board {
     void reset() {
         for (int c = 0; c < 2; ++c) {
             occupancy[c] = 0;
-            for (int t = 0; t < 6; ++t) pieces[c][t] = 0;
+            for (int t = 0; t < 6; ++t) {
+                pieces[c][t] = 0;
+            }
         }
         side = WHITE;
         castling = 0;
@@ -377,10 +383,12 @@ void make_move(Board& b, const Move& m) {
     b.pieces[us][moved_type] &= ~(1ULL << m.from);
     b.occupancy[us] &= ~(1ULL << m.from);
     PieceType final_type = (m.promotion != NONE) ? m.promotion : moved_type;
-    if (final_type == NONE || final_type < 0 || final_type >= 6) return;
-    if (final_type == NONE || final_type < 0 || final_type >= 6) return;
-    b.pieces[us][final_type] |= (1ULL << m.to);
-    b.occupancy[us] |= (1ULL << m.to);
+    if (final_type != NONE && final_type < 6) {
+        if (final_type == NONE || final_type < 0 || final_type >= 6) return;
+        if (final_type == NONE || final_type < 0 || final_type >= 6) return;
+        b.pieces[us][final_type] |= (1ULL << m.to);
+        b.occupancy[us] |= (1ULL << m.to);
+    }
     if (moved_type == KING) {
         if (m.from == 4 && m.to == 6) {
             b.pieces[WHITE][ROOK] &= ~(1ULL << 7); b.occupancy[WHITE] &= ~(1ULL << 7);
