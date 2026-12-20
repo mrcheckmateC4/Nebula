@@ -14,10 +14,14 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 GROQ_MODEL = "qwen/qwen3.8-27b"
+GROQ_MAX_TOKENS = 900
 OPENROUTER_MODEL = "openrouter/free"
 
 DEFAULT_HEADERS = {
-    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "User-Agent": (
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    ),
     "Accept": "application/json",
 }
 
@@ -56,6 +60,29 @@ def strip_code_fences(text: str) -> str:
     cleaned = re.sub(r"^```(?:cpp|c\+\+|cc|cxx)?\s*\n", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\n```\s*$", "", cleaned)
     return cleaned.strip()
+
+
+def extract_openai_text(message: dict) -> str:
+    content = message.get("content")
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and item.get("type") in ("text", "output_text"):
+                parts.append(str(item.get("text", "")))
+            elif isinstance(item, str):
+                parts.append(item)
+        text = "".join(parts).strip()
+    else:
+        text = (content or "").strip()
+
+    if text:
+        return text
+
+    for fallback_key in ("reasoning", "reasoning_content"):
+        fallback = (message.get(fallback_key) or "").strip()
+        if fallback:
+            return fallback
+    return ""
 
 
 def call_gemini_text(api_key: str, prompt: str, timeout: int = 120) -> str:
@@ -122,6 +149,7 @@ def call_openai_compat(
     prompt: str,
     extra_headers: dict | None = None,
     max_tokens: int = 6144,
+    retries: int = 1,
 ) -> str:
     headers = {
         "Content-Type": "application/json",
@@ -134,14 +162,21 @@ def call_openai_compat(
         "temperature": 0.2,
         "max_tokens": max_tokens,
     }
-    data = http_post_json(url, headers=headers, payload=payload, timeout=120)
-    choices = data.get("choices") or []
-    if not choices:
-        raise RuntimeError(f"No choices from {model}: {data}")
-    content = ((choices[0].get("message") or {}).get("content") or "").strip()
-    if not content:
-        raise RuntimeError(f"Empty content from {model}")
-    return strip_code_fences(content)
+    last_err = ""
+    for attempt in range(retries + 1):
+        data = http_post_json(url, headers=headers, payload=payload, timeout=120)
+        choices = data.get("choices") or []
+        if not choices:
+            last_err = f"No choices from {model}: {data}"
+            continue
+        message = choices[0].get("message") or {}
+        content = extract_openai_text(message)
+        if content:
+            return strip_code_fences(content)
+        last_err = f"Empty content from {model}"
+        if attempt < retries:
+            log(f"{model} returned empty content; retrying...")
+    raise RuntimeError(last_err)
 
 
 def generate_code(cpp_code: str, goal: str) -> str:
@@ -153,8 +188,15 @@ def generate_code(cpp_code: str, goal: str) -> str:
     errors = []
     if groq_key:
         try:
-            log("Coding with Groq...")
-            return call_openai_compat(GROQ_URL, groq_key, GROQ_MODEL, prompt)
+            log(f"Coding with Groq (max_tokens={GROQ_MAX_TOKENS})...")
+            return call_openai_compat(
+                GROQ_URL,
+                groq_key,
+                GROQ_MODEL,
+                prompt,
+                max_tokens=GROQ_MAX_TOKENS,
+                retries=0,
+            )
         except Exception as exc:
             errors.append(f"Groq: {exc}")
             log(f"GROQ failed: {exc}")
@@ -171,6 +213,8 @@ def generate_code(cpp_code: str, goal: str) -> str:
                     "HTTP-Referer": "[https://github.com/Nebula](https://github.com/Nebula)",
                     "X-Title": "Nebula AI Team",
                 },
+                max_tokens=6144,
+                retries=1,
             )
         except Exception as exc:
             errors.append(f"OpenRouter: {exc}")
