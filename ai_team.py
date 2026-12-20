@@ -16,10 +16,12 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 GROQ_MODEL = "qwen/qwen3.8-27b"
 GROQ_MAX_TOKENS = 900
+GROQ_AUDIT_MAX_TOKENS = 700
 OPENROUTER_MODEL = "openrouter/free"
 
 MAX_REVIEW_ROUNDS = 2
 MAX_REPAIR_ATTEMPTS = 2
+MAX_POST_AUDIT_REPAIRS = 1
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -187,7 +189,10 @@ def build_coder_prompt(cpp_code: str, goal: str, version_label: str) -> str:
         f"Milestone: {goal}\n\n"
         "Rules:\n"
         "- Keep all working code, #include headers, and int main(...) intact.\n"
-        "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra (no packed if statements).\n"
+        "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra (no packed if statements, "
+        "no unused variables or unused helper functions).\n"
+        "- Print the board using Unicode chess pieces (♔♕♖♗♘♙ / ♚♛♜♝♞♟ and · for empty "
+        "squares) with rank/file labels a-h and 1-8.\n"
         "- Support SAN (e4, Nf3, O-O) and UCI (e2e4) input, reject illegal moves loudly, "
         "update/print the board, and search for the engine's reply.\n"
         "- Output ONLY raw C++ code. NO markdown fences, NO explanations.\n\n"
@@ -273,7 +278,9 @@ def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
         key = clean_secret(os.environ.get("GROQ", ""))
         if not key:
             return True, ""
-        out = call_openai_compat(GROQ_URL, key, GROQ_MODEL, prompt, max_tokens=1200, retries=0).strip()
+        out = call_openai_compat(
+            GROQ_URL, key, GROQ_MODEL, prompt, max_tokens=GROQ_AUDIT_MAX_TOKENS, retries=0
+        ).strip()
     else:
         key = clean_secret(os.environ.get("OPENROUTER", ""))
         if not key:
@@ -288,8 +295,9 @@ def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
 
 def apply_bug_fixes(cpp_code: str, findings: str, version_label: str) -> str:
     fix_goal = (
-        f"Fix ALL bugs found during multi-model audit ({version_label}) while keeping "
-        "int main(), headers, SAN/UCI loop, and engine reply intact:\n"
+        f"Fix ALL bugs and compiler warnings found during audit ({version_label}) "
+        "while keeping int main(), headers, Unicode board, SAN/UCI loop, and engine reply intact. "
+        "Remove any unused variables or unused helper functions:\n"
         f"{findings[:3000]}"
     )
     return generate_code(cpp_code, fix_goal, version_label)
@@ -363,11 +371,18 @@ def main() -> None:
         code = apply_bug_fixes(code, "\n".join(issues), version_label)
         open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
 
-        ok, build_log = compile_nebula()
-        if not ok or has_real_warnings(build_log):
-            open(CPP_FILE, "w", encoding="utf-8").write(original_code)
-            log(f"POST-AUDIT BUILD FAILED; restored {CPP_FILE}:\n{build_log}")
-            sys.exit(1)
+        # Post-audit compile + 1 warning-cleanup retry before rollback
+        for post_attempt in range(1, MAX_POST_AUDIT_REPAIRS + 2):
+            ok, build_log = compile_nebula()
+            if ok and not has_real_warnings(build_log):
+                break
+            if post_attempt > MAX_POST_AUDIT_REPAIRS:
+                open(CPP_FILE, "w", encoding="utf-8").write(original_code)
+                log(f"POST-AUDIT BUILD FAILED; restored {CPP_FILE}:\n{build_log}")
+                sys.exit(1)
+            log(f"Post-audit cleanup pass {post_attempt} for:\n{build_log}")
+            code = apply_bug_fixes(code, build_log, version_label)
+            open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
 
     if not all_clean:
         log("Audit still reported issues; keeping code without bumping version.")
