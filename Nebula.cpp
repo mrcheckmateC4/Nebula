@@ -343,9 +343,9 @@ std::vector<Move> generate_legal_moves(const Board& b) {
 }
 
 int evaluate(const Board& b) {
-    static const int val[6] = {100, 320, 330, 500, 900, 0};
+    static const int val[6] = {100, 320, 330, 500, 900, 20000};
     int score = 0;
-    for (int t = 0; t < 6; ++t) score += (__builtin_popcountll(b.pieces[WHITE][t]) - __builtin_popcountll(b.pieces[BLACK][t])) * val[t];
+    for (int t = 0; t < 6; ++t) score += (static_cast<int>(__builtin_popcountll(b.pieces[WHITE][t])) - static_cast<int>(__builtin_popcountll(b.pieces[BLACK][t]))) * val[t];
     return (b.side == WHITE) ? score : -score;
 }
 
