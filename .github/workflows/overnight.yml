@@ -19,6 +19,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Set up Python 3.11
         uses: actions/setup-python@v5
@@ -45,6 +47,6 @@ jobs:
           if ! git diff --cached --quiet; then
             VER="$(cat VERSION 2>/dev/null || echo 'dev')"
             git commit -m "chore: evolve Nebula.cpp (${VER})"
-            git pull --rebase --autostash origin HEAD
-            git push
+            git pull --rebase --autostash origin main
+            git push origin HEAD:main
           fi
