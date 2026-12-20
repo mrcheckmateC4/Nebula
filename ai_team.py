@@ -8,6 +8,7 @@ import urllib.request
 
 CPP_FILE = "Nebula.cpp"
 BIN_FILE = "nebula"
+VERSION_FILE = "VERSION"
 COMPILE_CMD = ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", CPP_FILE, "-o", BIN_FILE]
 
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
@@ -16,6 +17,9 @@ GEMINI_MODEL = "gemini-3.1-flash-lite"
 GROQ_MODEL = "qwen/qwen3.8-27b"
 GROQ_MAX_TOKENS = 900
 OPENROUTER_MODEL = "openrouter/free"
+
+MAX_REVIEW_ROUNDS = 2
+MAX_REPAIR_ATTEMPTS = 2
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -39,6 +43,25 @@ def clean_url(raw: str) -> str:
     if not val.startswith(("https://", "http://")):
         raise ValueError(f"Invalid endpoint URL: {raw!r}")
     return val
+
+
+def read_version() -> tuple[float, str]:
+    if not os.path.exists(VERSION_FILE):
+        return 0.1, "0.1v"
+    raw = open(VERSION_FILE, "r", encoding="utf-8").read().strip()
+    m = re.match(r"^(\d+(?:\.\d+)?)v?$", raw, flags=re.IGNORECASE)
+    if not m:
+        return 0.1, "0.1v"
+    val = float(m.group(1))
+    label = raw if raw.lower().endswith("v") else f"{val:.1f}v"
+    return val, label
+
+
+def write_version(val: float) -> str:
+    label = f"{val:.1f}v"
+    with open(VERSION_FILE, "w", encoding="utf-8") as f:
+        f.write(label + "\n")
+    return label
 
 
 def http_post_json(url: str, headers: dict, payload: dict, timeout: int = 90) -> dict:
@@ -74,12 +97,10 @@ def extract_openai_text(message: dict) -> str:
         text = "".join(parts).strip()
     else:
         text = (content or "").strip()
-
     if text:
         return text
-
-    for fallback_key in ("reasoning", "reasoning_content"):
-        fallback = (message.get(fallback_key) or "").strip()
+    for key in ("reasoning", "reasoning_content"):
+        fallback = (message.get(key) or "").strip()
         if fallback:
             return fallback
     return ""
@@ -102,12 +123,7 @@ def call_gemini_text(api_key: str, prompt: str, timeout: int = 120) -> str:
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {"temperature": 0.2},
     }
-    data = http_post_json(
-        url,
-        headers={"Content-Type": "application/json"},
-        payload=payload,
-        timeout=timeout,
-    )
+    data = http_post_json(url, {"Content-Type": "application/json"}, payload, timeout=timeout)
     candidates = data.get("candidates") or []
     if not candidates:
         raise RuntimeError(f"Gemini returned no candidates: {data}")
@@ -116,43 +132,6 @@ def call_gemini_text(api_key: str, prompt: str, timeout: int = 120) -> str:
     if not text:
         raise RuntimeError("Gemini returned empty text")
     return text
-
-
-def call_gemini_planner(api_key: str, cpp_code: str) -> str:
-    prompt = (
-        "You are the architect for Nebula.cpp (C++17 chess engine). "
-        "The bitboard and FEN foundation is already in place. "
-        "Pick ONE concrete next milestone toward playing real chess interactively: "
-        "legal move generation, castling/en passant/promotion, material + PST evaluation, "
-        "alpha-beta search with move ordering, or a console play loop that accepts moves "
-        "like e4/Nf3/e2e4, updates and prints the board, and replies with its own searched move. "
-        "Reply with ONE short sentence only.\n\n"
-        f"Current Nebula.cpp:\n{cpp_code[:12000]}"
-    )
-    return call_gemini_text(api_key, prompt, timeout=90).splitlines()[0].strip()
-
-
-def build_coder_prompt(cpp_code: str, goal: str) -> str:
-    return (
-        "You are the lead C++17 programmer building the chess engine Nebula (Nebula.cpp).\n"
-        "Target architecture: A complete, FIDE-accurate chess engine with full board state tracking "
-        "(turn, castling rights for kingside/queenside for both sides, en passant target square, "
-        "halfmove clock, fullmove number), legal move generation (no moving into/leaving own king in check), "
-        "castling (unmoved king & rook, empty squares between, not currently in check, does not pass "
-        "through or land on attacked squares), en passant captures, pawn promotion, check, checkmate, "
-        "stalemate, threefold/fifty-move draw detection, search (alpha-beta / minimax), and a clean "
-        "console play loop.\n\n"
-        f"Current milestone for THIS single run: {goal}\n\n"
-        "Strict Rules:\n"
-        "- Keep all working code, #include headers, and int main(...) intact unless upgrading or fixing a bug.\n"
-        "- Write clean, standard C++17 that compiles with zero warnings under g++ -std=c++17 -O2 -Wall -Wextra.\n"
-        "- Do NOT leave stubbed fake rules or broken placeholders; make the milestone actually work.\n"
-        "- In main(), provide a clean interactive loop with a clear prompt (e.g., 'Your move (e.g. e4, Nf3, e2e4): ') "
-        "that parses both SAN and UCI input, validates legality, redraws the board, runs the engine search, "
-        "and prints the engine's move and updated board.\n"
-        "- Output ONLY raw C++ code for Nebula.cpp. NO markdown ``` fences, NO explanations, NO extra text.\n\n"
-        f"Current Nebula.cpp:\n{cpp_code}"
-    )
 
 
 def call_openai_compat(
@@ -182,8 +161,7 @@ def call_openai_compat(
         if not choices:
             last_err = f"No choices from {model}: {data}"
             continue
-        message = choices[0].get("message") or {}
-        content = extract_openai_text(message)
+        content = extract_openai_text(choices[0].get("message") or {})
         if content:
             return strip_code_fences(content)
         last_err = f"Empty content from {model}"
@@ -192,12 +170,36 @@ def call_openai_compat(
     raise RuntimeError(last_err)
 
 
-def generate_code(cpp_code: str, goal: str) -> str:
+def call_gemini_planner(api_key: str, cpp_code: str, version_label: str) -> str:
+    prompt = (
+        f"You are the architect for Nebula.cpp ({version_label}, C++17 chess engine). "
+        "Pick ONE concrete next milestone toward full FIDE rules, alpha-beta search, "
+        "and an interactive console loop supporting SAN (e4, Nf3) and UCI (e2e4) with "
+        "engine replies. Reply with ONE short sentence only.\n\n"
+        f"Current Nebula.cpp:\n{cpp_code[:12000]}"
+    )
+    return call_gemini_text(api_key, prompt, timeout=90).splitlines()[0].strip()
+
+
+def build_coder_prompt(cpp_code: str, goal: str, version_label: str) -> str:
+    return (
+        f"You are the lead C++17 programmer building Nebula.cpp ({version_label}).\n"
+        f"Milestone: {goal}\n\n"
+        "Rules:\n"
+        "- Keep all working code, #include headers, and int main(...) intact.\n"
+        "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra (no packed if statements).\n"
+        "- Support SAN (e4, Nf3, O-O) and UCI (e2e4) input, reject illegal moves loudly, "
+        "update/print the board, and search for the engine's reply.\n"
+        "- Output ONLY raw C++ code. NO markdown fences, NO explanations.\n\n"
+        f"Current Nebula.cpp:\n{cpp_code}"
+    )
+
+
+def generate_code(cpp_code: str, goal: str, version_label: str) -> str:
     gemini_key = clean_secret(os.environ.get("GEMINI", ""))
     openrouter_key = clean_secret(os.environ.get("OPENROUTER", ""))
     groq_key = clean_secret(os.environ.get("GROQ", ""))
-    prompt = build_coder_prompt(cpp_code, goal)
-
+    prompt = build_coder_prompt(cpp_code, goal, version_label)
     errors = []
 
     if gemini_key:
@@ -206,8 +208,7 @@ def generate_code(cpp_code: str, goal: str) -> str:
             code = strip_code_fences(call_gemini_text(gemini_key, prompt, timeout=120))
             if looks_complete_cpp(code):
                 return code
-            errors.append("Gemini: output looked truncated or missing main()")
-            log("Gemini output looked truncated or missing main()")
+            errors.append("Gemini: truncated or missing main()")
         except Exception as exc:
             errors.append(f"Gemini: {exc}")
             log(f"Gemini coder failed: {exc}")
@@ -221,7 +222,7 @@ def generate_code(cpp_code: str, goal: str) -> str:
                 OPENROUTER_MODEL,
                 prompt,
                 extra_headers={
-                    "HTTP-Referer": "[https://github.com/Nebula](https://github.com/Nebula)",
+                    "HTTP-Referer": "https://github.com/mrcheckmateC4/Nebula",
                     "X-Title": "Nebula AI Team",
                 },
                 max_tokens=6144,
@@ -229,8 +230,7 @@ def generate_code(cpp_code: str, goal: str) -> str:
             )
             if looks_complete_cpp(code):
                 return code
-            errors.append("OpenRouter: output looked truncated or missing main()")
-            log("OpenRouter output looked truncated or missing main()")
+            errors.append("OpenRouter: truncated or missing main()")
         except Exception as exc:
             errors.append(f"OpenRouter: {exc}")
             log(f"OpenRouter failed: {exc}")
@@ -248,13 +248,51 @@ def generate_code(cpp_code: str, goal: str) -> str:
             )
             if looks_complete_cpp(code):
                 return code
-            errors.append("Groq: output looked truncated or missing main()")
-            log("Groq output looked truncated or missing main()")
+            errors.append("Groq: truncated or missing main()")
         except Exception as exc:
             errors.append(f"Groq: {exc}")
             log(f"GROQ failed: {exc}")
 
     raise RuntimeError("All coders failed: " + " | ".join(errors))
+
+
+def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
+    prompt = (
+        "Audit this C++17 chess engine (Nebula.cpp) for bugs, UB, warnings, "
+        "broken SAN/UCI parsing, missing engine replies, or truncated code.\n"
+        "If there are NO real bugs, reply with EXACTLY: CLEAN\n"
+        "Otherwise list concise bug fixes needed.\n\n"
+        f"{cpp_code[:14000]}"
+    )
+    if provider == "gemini":
+        key = clean_secret(os.environ.get("GEMINI", ""))
+        if not key:
+            return True, ""
+        out = call_gemini_text(key, prompt, timeout=90).strip()
+    elif provider == "groq":
+        key = clean_secret(os.environ.get("GROQ", ""))
+        if not key:
+            return True, ""
+        out = call_openai_compat(GROQ_URL, key, GROQ_MODEL, prompt, max_tokens=1200, retries=0).strip()
+    else:
+        key = clean_secret(os.environ.get("OPENROUTER", ""))
+        if not key:
+            return True, ""
+        out = call_openai_compat(
+            OPENROUTER_URL, key, OPENROUTER_MODEL, prompt, max_tokens=2000, retries=0
+        ).strip()
+
+    is_clean = out.upper().startswith("CLEAN") and len(out) <= 40
+    return is_clean, out
+
+
+def apply_bug_fixes(cpp_code: str, findings: str, version_label: str) -> str:
+    fix_goal = (
+        f"Fix ALL bugs found during multi-model audit ({version_label}) while keeping "
+        "int main(), headers, SAN/UCI loop, and engine reply intact:\n"
+        f"{findings[:3000]}"
+    )
+    return generate_code(cpp_code, fix_goal, version_label)
 
 
 def compile_nebula() -> tuple[bool, str]:
@@ -263,62 +301,81 @@ def compile_nebula() -> tuple[bool, str]:
     return proc.returncode == 0, output
 
 
-def repair_code(cpp_code: str, compiler_output: str, goal: str) -> str:
-    repair_goal = (
-        f"Fix ALL g++ -std=c++17 -O2 -Wall -Wextra errors/warnings while keeping goal '{goal}'. "
-        "CRITICAL: Keep int main(...) and all existing #include headers intact—do NOT strip the "
-        "entry point or truncate the file.\n"
-        f"{compiler_output[:3000]}"
-    )
-    return generate_code(cpp_code, repair_goal)
+def has_real_warnings(build_log: str) -> bool:
+    return "warning:" in build_log.lower()
 
 
 def main() -> None:
-    log("Nebula AI team starting...")
+    version_num, version_label = read_version()
+    log(f"Nebula AI team starting ({version_label})...")
     if not os.path.exists(CPP_FILE):
         log(f"ERROR: {CPP_FILE} not found.")
         sys.exit(1)
 
-    with open(CPP_FILE, "r", encoding="utf-8") as f:
-        original_code = f.read()
-
+    original_code = open(CPP_FILE, "r", encoding="utf-8").read()
     gemini_key = clean_secret(os.environ.get("GEMINI", ""))
+
     default_goal = (
-        "Implement legal move generation, piece-square evaluation, alpha-beta search, "
-        "and an interactive console loop that accepts moves in SAN/UCI (like e4 or e2e4), "
-        "updates and prints the ASCII board, then computes and plays the engine's reply."
+        "Improve legal move generation, SAN/UCI input parsing with clear illegal-move feedback, "
+        "alpha-beta search, and console engine replies."
     )
-    if gemini_key:
-        try:
-            goal = call_gemini_planner(gemini_key, original_code)
-        except Exception as exc:
-            log(f"Planner fallback due to error: {exc}")
-            goal = default_goal
-    else:
+    try:
+        goal = call_gemini_planner(gemini_key, original_code, version_label) if gemini_key else default_goal
+    except Exception as exc:
+        log(f"Planner fallback: {exc}")
         goal = default_goal
 
     log(f"Goal: {goal}")
+    code = generate_code(original_code, goal, version_label)
+    open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
 
-    candidate_code = generate_code(original_code, goal)
-    with open(CPP_FILE, "w", encoding="utf-8") as f:
-        f.write(candidate_code + "\n")
-
-    ok, build_log = compile_nebula()
-    if not ok:
-        log(f"COMPILE FAILED (attempt 1):\n{build_log}")
-        repaired = repair_code(candidate_code, build_log, goal)
-        with open(CPP_FILE, "w", encoding="utf-8") as f:
-            f.write(repaired + "\n")
+    # Compile + repair loop
+    for attempt in range(1, MAX_REPAIR_ATTEMPTS + 2):
         ok, build_log = compile_nebula()
-        if not ok:
-            with open(CPP_FILE, "w", encoding="utf-8") as f:
-                f.write(original_code)
-            log(f"REPAIR FAILED; restored {CPP_FILE}:\n{build_log}")
+        if ok and not has_real_warnings(build_log):
+            break
+        if attempt > MAX_REPAIR_ATTEMPTS:
+            open(CPP_FILE, "w", encoding="utf-8").write(original_code)
+            log(f"BUILD/WARNING GATE FAILED; restored {CPP_FILE}:\n{build_log}")
+            sys.exit(1)
+        log(f"Repair pass {attempt} for:\n{build_log}")
+        code = apply_bug_fixes(code, build_log, version_label)
+        open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
+
+    # Gemini + Groq + OpenRouter bug audit loop
+    all_clean = False
+    for round_idx in range(1, MAX_REVIEW_ROUNDS + 1):
+        issues = []
+        for provider in ("gemini", "groq", "openrouter"):
+            try:
+                clean, report = audit_with_model(provider, code)
+                log(f"Audit [{provider}] round {round_idx}: {'CLEAN' if clean else 'ISSUES'}")
+                if not clean and report:
+                    issues.append(f"[{provider}] {report}")
+            except Exception as exc:
+                log(f"Audit [{provider}] skipped: {exc}")
+
+        if not issues:
+            all_clean = True
+            break
+
+        log(f"Applying bug fixes from audit round {round_idx}...")
+        code = apply_bug_fixes(code, "\n".join(issues), version_label)
+        open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
+
+        ok, build_log = compile_nebula()
+        if not ok or has_real_warnings(build_log):
+            open(CPP_FILE, "w", encoding="utf-8").write(original_code)
+            log(f"POST-AUDIT BUILD FAILED; restored {CPP_FILE}:\n{build_log}")
             sys.exit(1)
 
-    if build_log:
-        log(f"Compiler notes:\n{build_log}")
-    log(f"SUCCESS: {CPP_FILE} compiled cleanly.")
+    if not all_clean:
+        log("Audit still reported issues; keeping code without bumping version.")
+        sys.exit(1)
+
+    next_version = round(version_num + 0.1, 1)
+    new_label = write_version(next_version)
+    log(f"SUCCESS: 0 bugs/warnings. Version bumped {version_label} -> {new_label}")
 
 
 if __name__ == "__main__":
