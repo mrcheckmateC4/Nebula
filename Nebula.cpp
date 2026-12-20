@@ -151,6 +151,8 @@ struct Board {
                 }
                 if (type != NONE) {
                     int sq = rank * 8 + file;
+                    if (type == NONE || type < 0 || type >= 6) return;
+                    if (type == NONE || type < 0 || type >= 6) return;
                     pieces[color][type] |= (1ULL << sq);
                     occupancy[color] |= (1ULL << sq);
                 }
@@ -176,7 +178,7 @@ struct Board {
         for (int r = 7; r >= 0; --r) {
             std::cout << (r + 1) << " ";
             for (int f = 0; f < 8; ++f) {
-                Color c;
+                Color c = WHITE;
                 PieceType t = piece_at(r * 8 + f, c);
                 std::cout << (t == NONE ? "· " : std::string(piece_glyph(c, t)) + " ");
             }
@@ -357,16 +359,15 @@ void generate_pseudo_moves(const Board& b, std::vector<Move>& moves) {
 
 void make_move(Board& b, const Move& m) {
     Color us = b.side, them = (us == WHITE) ? BLACK : WHITE;
-    Color dummy_c;
+    Color dummy_c = WHITE;
     PieceType moved_type = b.piece_at(m.from, dummy_c);
     if (moved_type == NONE) return;
-
     if (moved_type == PAWN && m.to == b.en_passant) {
         int cap_sq = (us == WHITE) ? (m.to - 8) : (m.to + 8);
         b.pieces[them][PAWN] &= ~(1ULL << cap_sq);
         b.occupancy[them] &= ~(1ULL << cap_sq);
     } else {
-        Color cap_c;
+        Color cap_c = WHITE;
         PieceType cap_t = b.piece_at(m.to, cap_c);
         if (cap_t != NONE) {
             b.pieces[cap_c][cap_t] &= ~(1ULL << m.to);
@@ -375,33 +376,24 @@ void make_move(Board& b, const Move& m) {
     }
     b.pieces[us][moved_type] &= ~(1ULL << m.from);
     b.occupancy[us] &= ~(1ULL << m.from);
-
     PieceType final_type = (m.promotion != NONE) ? m.promotion : moved_type;
+    if (final_type == NONE || final_type < 0 || final_type >= 6) return;
     if (final_type == NONE || final_type < 0 || final_type >= 6) return;
     b.pieces[us][final_type] |= (1ULL << m.to);
     b.occupancy[us] |= (1ULL << m.to);
-
     if (moved_type == KING) {
         if (m.from == 4 && m.to == 6) {
-            b.pieces[WHITE][ROOK] &= ~(1ULL << 7);
-            b.occupancy[WHITE] &= ~(1ULL << 7);
-            b.pieces[WHITE][ROOK] |= (1ULL << 5);
-            b.occupancy[WHITE] |= (1ULL << 5);
+            b.pieces[WHITE][ROOK] &= ~(1ULL << 7); b.occupancy[WHITE] &= ~(1ULL << 7);
+            b.pieces[WHITE][ROOK] |= (1ULL << 5); b.occupancy[WHITE] |= (1ULL << 5);
         } else if (m.from == 4 && m.to == 2) {
-            b.pieces[WHITE][ROOK] &= ~(1ULL << 0);
-            b.occupancy[WHITE] &= ~(1ULL << 0);
-            b.pieces[WHITE][ROOK] |= (1ULL << 3);
-            b.occupancy[WHITE] |= (1ULL << 3);
+            b.pieces[WHITE][ROOK] &= ~(1ULL << 0); b.occupancy[WHITE] &= ~(1ULL << 0);
+            b.pieces[WHITE][ROOK] |= (1ULL << 3); b.occupancy[WHITE] |= (1ULL << 3);
         } else if (m.from == 60 && m.to == 62) {
-            b.pieces[BLACK][ROOK] &= ~(1ULL << 63);
-            b.occupancy[BLACK] &= ~(1ULL << 63);
-            b.pieces[BLACK][ROOK] |= (1ULL << 61);
-            b.occupancy[BLACK] |= (1ULL << 61);
+            b.pieces[BLACK][ROOK] &= ~(1ULL << 63); b.occupancy[BLACK] &= ~(1ULL << 63);
+            b.pieces[BLACK][ROOK] |= (1ULL << 61); b.occupancy[BLACK] |= (1ULL << 61);
         } else if (m.from == 60 && m.to == 58) {
-            b.pieces[BLACK][ROOK] &= ~(1ULL << 56);
-            b.occupancy[BLACK] &= ~(1ULL << 56);
-            b.pieces[BLACK][ROOK] |= (1ULL << 59);
-            b.occupancy[BLACK] |= (1ULL << 59);
+            b.pieces[BLACK][ROOK] &= ~(1ULL << 56); b.occupancy[BLACK] &= ~(1ULL << 56);
+            b.pieces[BLACK][ROOK] |= (1ULL << 59); b.occupancy[BLACK] |= (1ULL << 59);
         }
         b.castling &= (us == WHITE) ? ~3 : ~12;
     }
@@ -479,8 +471,6 @@ bool parse_user_move(const Board& b, const std::string& raw, Move& out_move) {
     std::string s = trim(raw);
     if (s.empty()) return false;
     const auto legal = generate_legal_moves(b);
-
-    // UCI format: e2e4, g1f3, e7e8q
     if (s.size() >= 4 && std::isalpha(static_cast<unsigned char>(s[0])) && std::isdigit(static_cast<unsigned char>(s[1]))) {
         int f1 = std::tolower(static_cast<unsigned char>(s[0])) - 'a';
         int r1 = s[1] - '1';
@@ -490,35 +480,21 @@ bool parse_user_move(const Board& b, const std::string& raw, Move& out_move) {
             for (const auto& m : legal) {
                 if (m.from == r1 * 8 + f1 && m.to == r2 * 8 + f2) {
                     if (s.size() >= 5) {
-                        if (m.promotion == char_to_promo(s[4])) {
-                            out_move = m;
-                            return true;
-                        }
-                    } else if (m.promotion == NONE) {
-                        out_move = m;
-                        return true;
-                    }
+                        if (m.promotion == char_to_promo(s[4])) { out_move = m; return true; }
+                    } else if (m.promotion == NONE) { out_move = m; return true; }
                 }
             }
         }
     }
-
-    // Simple SAN / castling support: O-O, O-O-O, e4, Nf3
     std::string san = s;
     san.erase(std::remove_if(san.begin(), san.end(), [](char ch) { return ch == '+' || ch == '#' || ch == 'x'; }), san.end());
     if (san == "O-O" || san == "0-0") {
-        int from = (b.side == WHITE) ? 4 : 60;
-        int to = (b.side == WHITE) ? 6 : 62;
-        for (const auto& m : legal) {
-            if (m.from == from && m.to == to) { out_move = m; return true; }
-        }
+        int from = (b.side == WHITE) ? 4 : 60, to = (b.side == WHITE) ? 6 : 62;
+        for (const auto& m : legal) { if (m.from == from && m.to == to) { out_move = m; return true; } }
     }
     if (san == "O-O-O" || san == "0-0-0") {
-        int from = (b.side == WHITE) ? 4 : 60;
-        int to = (b.side == WHITE) ? 2 : 58;
-        for (const auto& m : legal) {
-            if (m.from == from && m.to == to) { out_move = m; return true; }
-        }
+        int from = (b.side == WHITE) ? 4 : 60, to = (b.side == WHITE) ? 2 : 58;
+        for (const auto& m : legal) { if (m.from == from && m.to == to) { out_move = m; return true; } }
     }
     if (san.size() >= 2) {
         PieceType want = PAWN;
@@ -534,11 +510,8 @@ bool parse_user_move(const Board& b, const std::string& raw, Move& out_move) {
             if (f2 >= 0 && f2 < 8 && r2 >= 0 && r2 < 8) {
                 int target = r2 * 8 + f2;
                 for (const auto& m : legal) {
-                    Color c;
-                    if (m.to == target && b.piece_at(m.from, c) == want && c == b.side) {
-                        out_move = m;
-                        return true;
-                    }
+                    Color c = WHITE;
+                    if (m.to == target && b.piece_at(m.from, c) == want && c == b.side) { out_move = m; return true; }
                 }
             }
         }
