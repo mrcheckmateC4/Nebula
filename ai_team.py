@@ -19,7 +19,7 @@ GROQ_MAX_TOKENS = 900
 GROQ_AUDIT_MAX_TOKENS = 700
 OPENROUTER_MODEL = "openrouter/free"
 
-MAX_REVIEW_ROUNDS = 2
+MAX_REVIEW_ROUNDS = 3
 MAX_REPAIR_ATTEMPTS = 2
 MAX_POST_AUDIT_REPAIRS = 1
 
@@ -183,14 +183,26 @@ def call_gemini_planner(api_key: str, cpp_code: str, version_label: str) -> str:
     return call_gemini_text(api_key, prompt, timeout=90).splitlines()[0].strip()
 
 
-def build_coder_prompt(cpp_code: str, goal: str, version_label: str) -> str:
+def build_coder_prompt(
+    cpp_code: str,
+    goal: str,
+    version_label: str,
+    compiler_warnings: str = "",
+) -> str:
+    warning_block = ""
+    if compiler_warnings:
+        warning_block = (
+            "Compiler warnings/errors to eliminate completely:\n"
+            f"{compiler_warnings[:2500]}\n\n"
+        )
     return (
         f"You are the lead C++17 programmer building Nebula.cpp ({version_label}).\n"
         f"Milestone: {goal}\n\n"
+        f"{warning_block}"
         "Rules:\n"
         "- Keep all working code, #include headers, and int main(...) intact.\n"
-        "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra (no packed if statements, "
-        "no unused variables or unused helper functions).\n"
+        "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra: no packed if statements "
+        "on one line, no unused variables, and delete any unused helper functions.\n"
         "- Print the board using Unicode chess pieces (♔♕♖♗♘♙ / ♚♛♜♝♞♟ and · for empty "
         "squares) with rank/file labels a-h and 1-8.\n"
         "- Support SAN (e4, Nf3, O-O) and UCI (e2e4) input, reject illegal moves loudly, "
@@ -200,11 +212,16 @@ def build_coder_prompt(cpp_code: str, goal: str, version_label: str) -> str:
     )
 
 
-def generate_code(cpp_code: str, goal: str, version_label: str) -> str:
+def generate_code(
+    cpp_code: str,
+    goal: str,
+    version_label: str,
+    compiler_warnings: str = "",
+) -> str:
     gemini_key = clean_secret(os.environ.get("GEMINI", ""))
     openrouter_key = clean_secret(os.environ.get("OPENROUTER", ""))
     groq_key = clean_secret(os.environ.get("GROQ", ""))
-    prompt = build_coder_prompt(cpp_code, goal, version_label)
+    prompt = build_coder_prompt(cpp_code, goal, version_label, compiler_warnings=compiler_warnings)
     errors = []
 
     if gemini_key:
@@ -263,10 +280,11 @@ def generate_code(cpp_code: str, goal: str, version_label: str) -> str:
 
 def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
     prompt = (
-        "Audit this C++17 chess engine (Nebula.cpp) for bugs, UB, warnings, "
-        "broken SAN/UCI parsing, missing engine replies, or truncated code.\n"
+        "Audit this C++17 chess engine (Nebula.cpp) ONLY for actual bugs, UB, "
+        "broken SAN/UCI parsing, missing engine replies, or truncated code. "
+        "Ignore minor style, formatting, or optional performance nitpicks.\n"
         "If there are NO real bugs, reply with EXACTLY: CLEAN\n"
-        "Otherwise list concise bug fixes needed.\n\n"
+        "Otherwise list ONLY concrete bug fixes needed.\n\n"
         f"{cpp_code[:14000]}"
     )
     if provider == "gemini":
@@ -293,14 +311,18 @@ def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
     return is_clean, out
 
 
-def apply_bug_fixes(cpp_code: str, findings: str, version_label: str) -> str:
+def apply_bug_fixes(
+    cpp_code: str,
+    findings: str,
+    version_label: str,
+    compiler_warnings: str = "",
+) -> str:
     fix_goal = (
-        f"Fix ALL bugs and compiler warnings found during audit ({version_label}) "
-        "while keeping int main(), headers, Unicode board, SAN/UCI loop, and engine reply intact. "
-        "Remove any unused variables or unused helper functions:\n"
+        f"Fix ALL concrete bugs and compiler warnings found during audit ({version_label}) "
+        "while keeping int main(), headers, Unicode board, SAN/UCI loop, and engine reply intact:\n"
         f"{findings[:3000]}"
     )
-    return generate_code(cpp_code, fix_goal, version_label)
+    return generate_code(cpp_code, fix_goal, version_label, compiler_warnings=compiler_warnings)
 
 
 def compile_nebula() -> tuple[bool, str]:
@@ -347,7 +369,7 @@ def main() -> None:
             log(f"BUILD/WARNING GATE FAILED; restored {CPP_FILE}:\n{build_log}")
             sys.exit(1)
         log(f"Repair pass {attempt} for:\n{build_log}")
-        code = apply_bug_fixes(code, build_log, version_label)
+        code = apply_bug_fixes(code, build_log, version_label, compiler_warnings=build_log)
         open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
 
     # Gemini + Groq + OpenRouter bug audit loop
@@ -381,7 +403,7 @@ def main() -> None:
                 log(f"POST-AUDIT BUILD FAILED; restored {CPP_FILE}:\n{build_log}")
                 sys.exit(1)
             log(f"Post-audit cleanup pass {post_attempt} for:\n{build_log}")
-            code = apply_bug_fixes(code, build_log, version_label)
+            code = apply_bug_fixes(code, build_log, version_label, compiler_warnings=build_log)
             open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
 
     if not all_clean:
