@@ -21,7 +21,7 @@ OPENROUTER_MODEL = "openrouter/free"
 
 MAX_REVIEW_ROUNDS = 3
 MAX_REPAIR_ATTEMPTS = 2
-MAX_POST_AUDIT_REPAIRS = 1
+MAX_POST_AUDIT_REPAIRS = 2
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -85,6 +85,21 @@ def strip_code_fences(text: str) -> str:
     cleaned = re.sub(r"^```(?:cpp|c\+\+|cc|cxx)?\s*\n", "", cleaned, flags=re.IGNORECASE)
     cleaned = re.sub(r"\n```\s*$", "", cleaned)
     return cleaned.strip()
+
+
+def sanitize_cpp_bounds(code: str) -> str:
+    """Guard against -Warray-bounds when models index pieces[][type] with NONE (6)."""
+    lines = code.splitlines()
+    out = []
+    for line in lines:
+        if "pieces[" in line and "NONE" not in line and "if (" not in line:
+            m = re.search(r"pieces\[[^\]]+\]\[([A-Za-z_]\w*)\]", line)
+            if m and m.group(1) in ("pt", "type", "piece", "final_type", "cap_type"):
+                var = m.group(1)
+                indent = re.match(r"^\s*", line).group(0)
+                out.append(f"{indent}if ({var} == NONE || {var} < 0 || {var} >= 6) return;")
+        out.append(line)
+    return "\n".join(out)
 
 
 def extract_openai_text(message: dict) -> str:
@@ -201,6 +216,8 @@ def build_coder_prompt(
         f"{warning_block}"
         "Rules:\n"
         "- Keep all working code, #include headers, and int main(...) intact.\n"
+        "- PieceType NONE is 6; NEVER index pieces[color][type] with NONE or >= 6 "
+        "(always guard with if (type == NONE || type < 0 || type >= 6) return;).\n"
         "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra: no packed if statements "
         "on one line, no unused variables, and delete any unused helper functions.\n"
         "- Print the board using Unicode chess pieces (♔♕♖♗♘♙ / ♚♛♜♝♞♟ and · for empty "
@@ -227,7 +244,7 @@ def generate_code(
     if gemini_key:
         try:
             log("Coding with Gemini...")
-            code = strip_code_fences(call_gemini_text(gemini_key, prompt, timeout=120))
+            code = sanitize_cpp_bounds(strip_code_fences(call_gemini_text(gemini_key, prompt, timeout=120)))
             if looks_complete_cpp(code):
                 return code
             errors.append("Gemini: truncated or missing main()")
@@ -238,17 +255,19 @@ def generate_code(
     if openrouter_key:
         try:
             log("Coding with OpenRouter fallback...")
-            code = call_openai_compat(
-                OPENROUTER_URL,
-                openrouter_key,
-                OPENROUTER_MODEL,
-                prompt,
-                extra_headers={
-                    "HTTP-Referer": "https://github.com/mrcheckmateC4/Nebula",
-                    "X-Title": "Nebula AI Team",
-                },
-                max_tokens=6144,
-                retries=1,
+            code = sanitize_cpp_bounds(
+                call_openai_compat(
+                    OPENROUTER_URL,
+                    openrouter_key,
+                    OPENROUTER_MODEL,
+                    prompt,
+                    extra_headers={
+                        "HTTP-Referer": "https://github.com/mrcheckmateC4/Nebula",
+                        "X-Title": "Nebula AI Team",
+                    },
+                    max_tokens=6144,
+                    retries=1,
+                )
             )
             if looks_complete_cpp(code):
                 return code
@@ -260,13 +279,15 @@ def generate_code(
     if groq_key and len(cpp_code) < 3500:
         try:
             log(f"Coding with Groq fallback (max_tokens={GROQ_MAX_TOKENS})...")
-            code = call_openai_compat(
-                GROQ_URL,
-                groq_key,
-                GROQ_MODEL,
-                prompt,
-                max_tokens=GROQ_MAX_TOKENS,
-                retries=0,
+            code = sanitize_cpp_bounds(
+                call_openai_compat(
+                    GROQ_URL,
+                    groq_key,
+                    GROQ_MODEL,
+                    prompt,
+                    max_tokens=GROQ_MAX_TOKENS,
+                    retries=0,
+                )
             )
             if looks_complete_cpp(code):
                 return code
@@ -281,8 +302,8 @@ def generate_code(
 def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
     prompt = (
         "Audit this C++17 chess engine (Nebula.cpp) ONLY for actual bugs, UB, "
-        "broken SAN/UCI parsing, missing engine replies, or truncated code. "
-        "Ignore minor style, formatting, or optional performance nitpicks.\n"
+        "out-of-bounds array indexing (e.g. PieceType NONE == 6), broken SAN/UCI parsing, "
+        "missing engine replies, or truncated code. Ignore minor style or formatting nitpicks.\n"
         "If there are NO real bugs, reply with EXACTLY: CLEAN\n"
         "Otherwise list ONLY concrete bug fixes needed.\n\n"
         f"{cpp_code[:14000]}"
@@ -335,6 +356,10 @@ def has_real_warnings(build_log: str) -> bool:
     return "warning:" in build_log.lower()
 
 
+def write_cpp(code: str) -> None:
+    open(CPP_FILE, "w", encoding="utf-8").write(code.rstrip() + "\n")
+
+
 def main() -> None:
     version_num, version_label = read_version()
     log(f"Nebula AI team starting ({version_label})...")
@@ -357,7 +382,7 @@ def main() -> None:
 
     log(f"Goal: {goal}")
     code = generate_code(original_code, goal, version_label)
-    open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
+    write_cpp(code)
 
     # Compile + repair loop
     for attempt in range(1, MAX_REPAIR_ATTEMPTS + 2):
@@ -365,12 +390,12 @@ def main() -> None:
         if ok and not has_real_warnings(build_log):
             break
         if attempt > MAX_REPAIR_ATTEMPTS:
-            open(CPP_FILE, "w", encoding="utf-8").write(original_code)
+            write_cpp(original_code)
             log(f"BUILD/WARNING GATE FAILED; restored {CPP_FILE}:\n{build_log}")
             sys.exit(1)
         log(f"Repair pass {attempt} for:\n{build_log}")
         code = apply_bug_fixes(code, build_log, version_label, compiler_warnings=build_log)
-        open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
+        write_cpp(code)
 
     # Gemini + Groq + OpenRouter bug audit loop
     all_clean = False
@@ -391,23 +416,23 @@ def main() -> None:
 
         log(f"Applying bug fixes from audit round {round_idx}...")
         code = apply_bug_fixes(code, "\n".join(issues), version_label)
-        open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
+        write_cpp(code)
 
-        # Post-audit compile + 1 warning-cleanup retry before rollback
+        # Post-audit compile + warning-cleanup retries before rollback
         for post_attempt in range(1, MAX_POST_AUDIT_REPAIRS + 2):
             ok, build_log = compile_nebula()
             if ok and not has_real_warnings(build_log):
                 break
             if post_attempt > MAX_POST_AUDIT_REPAIRS:
-                open(CPP_FILE, "w", encoding="utf-8").write(original_code)
+                write_cpp(original_code)
                 log(f"POST-AUDIT BUILD FAILED; restored {CPP_FILE}:\n{build_log}")
                 sys.exit(1)
             log(f"Post-audit cleanup pass {post_attempt} for:\n{build_log}")
             code = apply_bug_fixes(code, build_log, version_label, compiler_warnings=build_log)
-            open(CPP_FILE, "w", encoding="utf-8").write(code + "\n")
+            write_cpp(code)
 
     if not all_clean:
-        log("Audit still reported issues; keeping code without bumping version.")
+        log(f"Audit still reported issues after {MAX_REVIEW_ROUNDS} rounds; keeping {version_label}.")
         sys.exit(1)
 
     next_version = round(version_num + 0.1, 1)
