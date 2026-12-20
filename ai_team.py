@@ -14,7 +14,12 @@ GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 GROQ_MODEL = "qwen/qwen3.8-27b"
-OPENROUTER_MODEL = "qwen/qwen3-coder:free"
+OPENROUTER_MODEL = "openrouter/free"
+
+DEFAULT_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+    "Accept": "application/json",
+}
 
 
 def log(msg: str) -> None:
@@ -34,8 +39,9 @@ def clean_url(raw: str) -> str:
 
 def http_post_json(url: str, headers: dict, payload: dict, timeout: int = 90) -> dict:
     safe_url = clean_url(url)
+    merged_headers = {**DEFAULT_HEADERS, **headers}
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(safe_url, data=data, headers=headers, method="POST")
+    req = urllib.request.Request(safe_url, data=data, headers=merged_headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace")
@@ -52,27 +58,20 @@ def strip_code_fences(text: str) -> str:
     return cleaned.strip()
 
 
-def call_gemini_planner(api_key: str, cpp_code: str) -> str:
+def call_gemini_text(api_key: str, prompt: str, timeout: int = 120) -> str:
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_MODEL}:generateContent?key={api_key}"
     )
-    prompt = (
-        "You are the architect for Nebula.cpp (C++17 chess engine). "
-        "Pick ONE concrete, achievable milestone for this run toward full FIDE rules "
-        "(board state KQkq/ep/halfmove/fullmove, legal moves, check/checkmate/stalemate, "
-        "castling with attack checks, en passant, promotion, draws, search, console play). "
-        "Reply with ONE short sentence only."
-    )
     payload = {
-        "contents": [
-            {"parts": [{"text": f"{prompt}\n\nCurrent Nebula.cpp:\n{cpp_code[:12000]}"}]}
-        ]
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {"temperature": 0.2},
     }
     data = http_post_json(
         url,
         headers={"Content-Type": "application/json"},
         payload=payload,
+        timeout=timeout,
     )
     candidates = data.get("candidates") or []
     if not candidates:
@@ -80,8 +79,20 @@ def call_gemini_planner(api_key: str, cpp_code: str) -> str:
     parts = (candidates[0].get("content") or {}).get("parts") or []
     text = "".join(p.get("text", "") for p in parts).strip()
     if not text:
-        raise RuntimeError("Gemini returned empty goal text")
-    return text.splitlines()[0].strip()
+        raise RuntimeError("Gemini returned empty text")
+    return text
+
+
+def call_gemini_planner(api_key: str, cpp_code: str) -> str:
+    prompt = (
+        "You are the architect for Nebula.cpp (C++17 chess engine). "
+        "Pick ONE concrete, achievable milestone for this run toward full FIDE rules "
+        "(board state KQkq/ep/halfmove/fullmove, legal moves, check/checkmate/stalemate, "
+        "castling with attack checks, en passant, promotion, draws, search, console play). "
+        "Reply with ONE short sentence only.\n\n"
+        f"Current Nebula.cpp:\n{cpp_code[:12000]}"
+    )
+    return call_gemini_text(api_key, prompt, timeout=90).splitlines()[0].strip()
 
 
 def build_coder_prompt(cpp_code: str, goal: str) -> str:
@@ -104,10 +115,18 @@ def build_coder_prompt(cpp_code: str, goal: str) -> str:
     )
 
 
-def call_openai_compat(url: str, api_key: str, model: str, prompt: str, max_tokens: int = 6144) -> str:
+def call_openai_compat(
+    url: str,
+    api_key: str,
+    model: str,
+    prompt: str,
+    extra_headers: dict | None = None,
+    max_tokens: int = 6144,
+) -> str:
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {api_key}",
+        **(extra_headers or {}),
     }
     payload = {
         "model": model,
@@ -128,6 +147,7 @@ def call_openai_compat(url: str, api_key: str, model: str, prompt: str, max_toke
 def generate_code(cpp_code: str, goal: str) -> str:
     groq_key = clean_secret(os.environ.get("GROQ", ""))
     openrouter_key = clean_secret(os.environ.get("OPENROUTER", ""))
+    gemini_key = clean_secret(os.environ.get("GEMINI", ""))
     prompt = build_coder_prompt(cpp_code, goal)
 
     errors = []
@@ -142,10 +162,27 @@ def generate_code(cpp_code: str, goal: str) -> str:
     if openrouter_key:
         try:
             log("Coding with OpenRouter fallback...")
-            return call_openai_compat(OPENROUTER_URL, openrouter_key, OPENROUTER_MODEL, prompt)
+            return call_openai_compat(
+                OPENROUTER_URL,
+                openrouter_key,
+                OPENROUTER_MODEL,
+                prompt,
+                extra_headers={
+                    "HTTP-Referer": "[https://github.com/Nebula](https://github.com/Nebula)",
+                    "X-Title": "Nebula AI Team",
+                },
+            )
         except Exception as exc:
             errors.append(f"OpenRouter: {exc}")
             log(f"OpenRouter failed: {exc}")
+
+    if gemini_key:
+        try:
+            log("Coding with Gemini fallback...")
+            return strip_code_fences(call_gemini_text(gemini_key, prompt, timeout=120))
+        except Exception as exc:
+            errors.append(f"Gemini: {exc}")
+            log(f"Gemini coder failed: {exc}")
 
     raise RuntimeError("All coders failed: " + " | ".join(errors))
 
