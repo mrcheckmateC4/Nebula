@@ -10,21 +10,39 @@ CPP_FILE = "Nebula.cpp"
 BIN_FILE = "nebula"
 COMPILE_CMD = ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", CPP_FILE, "-o", BIN_FILE]
 
+GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+GROQ_MODEL = "qwen/qwen3.8-27b"
+OPENROUTER_MODEL = "qwen/qwen3-coder:free"
+
 
 def log(msg: str) -> None:
     print(msg, flush=True)
 
 
+def clean_secret(raw: str) -> str:
+    return raw.strip().strip("[]\"' \t\r\n")
+
+
+def clean_url(raw: str) -> str:
+    val = raw.strip().strip("[]\"' \t\r\n")
+    if not val.startswith(("https://", "http://")):
+        raise ValueError(f"Invalid endpoint URL: {raw!r}")
+    return val
+
+
 def http_post_json(url: str, headers: dict, payload: dict, timeout: int = 90) -> dict:
+    safe_url = clean_url(url)
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers, method="POST")
+    req = urllib.request.Request(safe_url, data=data, headers=headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = resp.read().decode("utf-8", errors="replace")
             return json.loads(body)
     except urllib.error.HTTPError as e:
         err_body = e.read().decode("utf-8", errors="replace")
-        raise RuntimeError(f"HTTP {e.code} from {url}: {err_body[:600]}") from e
+        raise RuntimeError(f"HTTP {e.code} from {safe_url}: {err_body[:600]}") from e
 
 
 def strip_code_fences(text: str) -> str:
@@ -36,8 +54,8 @@ def strip_code_fences(text: str) -> str:
 
 def call_gemini_planner(api_key: str, cpp_code: str) -> str:
     url = (
-        "https://generativelanguage.googleapis.com/v1beta/models/"
-        f"gemini-3.1-flash-lite:generateContent?key={api_key}"
+        f"https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{GEMINI_MODEL}:generateContent?key={api_key}"
     )
     prompt = (
         "You are the architect for Nebula.cpp (C++17 chess engine). "
@@ -108,20 +126,15 @@ def call_openai_compat(url: str, api_key: str, model: str, prompt: str, max_toke
 
 
 def generate_code(cpp_code: str, goal: str) -> str:
-    groq_key = os.environ.get("GROQ", "").strip()
-    openrouter_key = os.environ.get("OPENROUTER", "").strip()
+    groq_key = clean_secret(os.environ.get("GROQ", ""))
+    openrouter_key = clean_secret(os.environ.get("OPENROUTER", ""))
     prompt = build_coder_prompt(cpp_code, goal)
 
     errors = []
     if groq_key:
         try:
             log("Coding with Groq...")
-            return call_openai_compat(
-                "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
-                groq_key,
-                "qwen/qwen3.8-27b",
-                prompt,
-            )
+            return call_openai_compat(GROQ_URL, groq_key, GROQ_MODEL, prompt)
         except Exception as exc:
             errors.append(f"Groq: {exc}")
             log(f"GROQ failed: {exc}")
@@ -129,12 +142,7 @@ def generate_code(cpp_code: str, goal: str) -> str:
     if openrouter_key:
         try:
             log("Coding with OpenRouter fallback...")
-            return call_openai_compat(
-                "[https://openrouter.ai/api/v1/chat/completions](https://openrouter.ai/api/v1/chat/completions)",
-                openrouter_key,
-                "qwen/qwen3-coder:free",
-                prompt,
-            )
+            return call_openai_compat(OPENROUTER_URL, openrouter_key, OPENROUTER_MODEL, prompt)
         except Exception as exc:
             errors.append(f"OpenRouter: {exc}")
             log(f"OpenRouter failed: {exc}")
@@ -165,15 +173,19 @@ def main() -> None:
     with open(CPP_FILE, "r", encoding="utf-8") as f:
         original_code = f.read()
 
-    gemini_key = os.environ.get("GEMINI", "").strip()
+    gemini_key = clean_secret(os.environ.get("GEMINI", ""))
+    default_goal = (
+        "Implement full board state (turn, KQkq castling rights, en passant, clocks) "
+        "and move validation."
+    )
     if gemini_key:
         try:
             goal = call_gemini_planner(gemini_key, original_code)
         except Exception as exc:
             log(f"Planner fallback due to error: {exc}")
-            goal = "Implement full board state (turn, KQkq castling rights, en passant, clocks) and move validation."
+            goal = default_goal
     else:
-        goal = "Implement full board state (turn, KQkq castling rights, en passant, clocks) and move validation."
+        goal = default_goal
 
     log(f"Goal: {goal}")
 
