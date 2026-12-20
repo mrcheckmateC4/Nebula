@@ -121,9 +121,11 @@ def call_gemini_text(api_key: str, prompt: str, timeout: int = 120) -> str:
 def call_gemini_planner(api_key: str, cpp_code: str) -> str:
     prompt = (
         "You are the architect for Nebula.cpp (C++17 chess engine). "
-        "Pick ONE concrete, achievable milestone for this run toward full FIDE rules "
-        "(board state KQkq/ep/halfmove/fullmove, legal moves, check/checkmate/stalemate, "
-        "castling with attack checks, en passant, promotion, draws, search, console play). "
+        "The bitboard and FEN foundation is already in place. "
+        "Pick ONE concrete next milestone toward playing real chess interactively: "
+        "legal move generation, castling/en passant/promotion, material + PST evaluation, "
+        "alpha-beta search with move ordering, or a console play loop that accepts moves "
+        "like e4/Nf3/e2e4, updates and prints the board, and replies with its own searched move. "
         "Reply with ONE short sentence only.\n\n"
         f"Current Nebula.cpp:\n{cpp_code[:12000]}"
     )
@@ -145,6 +147,9 @@ def build_coder_prompt(cpp_code: str, goal: str) -> str:
         "- Keep all working code, #include headers, and int main(...) intact unless upgrading or fixing a bug.\n"
         "- Write clean, standard C++17 that compiles with zero warnings under g++ -std=c++17 -O2 -Wall -Wextra.\n"
         "- Do NOT leave stubbed fake rules or broken placeholders; make the milestone actually work.\n"
+        "- In main(), provide a clean interactive loop with a clear prompt (e.g., 'Your move (e.g. e4, Nf3, e2e4): ') "
+        "that parses both SAN and UCI input, validates legality, redraws the board, runs the engine search, "
+        "and prints the engine's move and updated board.\n"
         "- Output ONLY raw C++ code for Nebula.cpp. NO markdown ``` fences, NO explanations, NO extra text.\n\n"
         f"Current Nebula.cpp:\n{cpp_code}"
     )
@@ -279,8 +284,9 @@ def main() -> None:
 
     gemini_key = clean_secret(os.environ.get("GEMINI", ""))
     default_goal = (
-        "Implement full board state (turn, KQkq castling rights, en passant, clocks) "
-        "and move validation."
+        "Implement legal move generation, piece-square evaluation, alpha-beta search, "
+        "and an interactive console loop that accepts moves in SAN/UCI (like e4 or e2e4), "
+        "updates and prints the ASCII board, then computes and plays the engine's reply."
     )
     if gemini_key:
         try:
