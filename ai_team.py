@@ -28,3 +28,10 @@ def build_coder_prompt(cpp_code: str, goal: str) -> str:
 
 if __name__ == "__main__":
   main()
+  def main():
+    # your planner -> coder -> g++ compile -> repair loop
+    ...
+
+
+if __name__ == "__main__":
+    main()
