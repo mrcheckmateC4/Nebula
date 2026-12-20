@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import re
@@ -22,6 +23,7 @@ OPENROUTER_MODEL = "openrouter/free"
 MAX_REVIEW_ROUNDS = 3
 MAX_REPAIR_ATTEMPTS = 2
 MAX_POST_AUDIT_REPAIRS = 2
+AUDIT_TIMEOUT_SEC = 40
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -87,6 +89,20 @@ def strip_code_fences(text: str) -> str:
     return cleaned.strip()
 
 
+def unpack_packed_ifs(code: str) -> str:
+    fixed = []
+    for line in code.splitlines():
+        indent = re.match(r"^\s*", line).group(0)
+        parts = re.split(r";\s+(?=if\s*\()", line.strip())
+        if len(parts) > 1:
+            for part in parts:
+                stmt = part if part.endswith(";") else part + ";"
+                fixed.append(f"{indent}{stmt}")
+        else:
+            fixed.append(line)
+    return "\n".join(fixed)
+
+
 def sanitize_cpp_bounds(code: str) -> str:
     """Guard against -Warray-bounds when models index pieces[][type] with NONE (6)."""
     lines = code.splitlines()
@@ -100,6 +116,10 @@ def sanitize_cpp_bounds(code: str) -> str:
                 out.append(f"{indent}if ({var} == NONE || {var} < 0 || {var} >= 6) return;")
         out.append(line)
     return "\n".join(out)
+
+
+def clean_cpp_output(code: str) -> str:
+    return unpack_packed_ifs(sanitize_cpp_bounds(strip_code_fences(code)))
 
 
 def extract_openai_text(message: dict) -> str:
@@ -159,6 +179,7 @@ def call_openai_compat(
     extra_headers: dict | None = None,
     max_tokens: int = 6144,
     retries: int = 1,
+    timeout: int = 120,
 ) -> str:
     headers = {
         "Content-Type": "application/json",
@@ -173,7 +194,7 @@ def call_openai_compat(
     }
     last_err = ""
     for attempt in range(retries + 1):
-        data = http_post_json(url, headers=headers, payload=payload, timeout=120)
+        data = http_post_json(url, headers=headers, payload=payload, timeout=timeout)
         choices = data.get("choices") or []
         if not choices:
             last_err = f"No choices from {model}: {data}"
@@ -244,7 +265,7 @@ def generate_code(
     if gemini_key:
         try:
             log("Coding with Gemini...")
-            code = sanitize_cpp_bounds(strip_code_fences(call_gemini_text(gemini_key, prompt, timeout=120)))
+            code = clean_cpp_output(call_gemini_text(gemini_key, prompt, timeout=120))
             if looks_complete_cpp(code):
                 return code
             errors.append("Gemini: truncated or missing main()")
@@ -255,7 +276,7 @@ def generate_code(
     if openrouter_key:
         try:
             log("Coding with OpenRouter fallback...")
-            code = sanitize_cpp_bounds(
+            code = clean_cpp_output(
                 call_openai_compat(
                     OPENROUTER_URL,
                     openrouter_key,
@@ -267,6 +288,7 @@ def generate_code(
                     },
                     max_tokens=6144,
                     retries=1,
+                    timeout=120,
                 )
             )
             if looks_complete_cpp(code):
@@ -279,7 +301,7 @@ def generate_code(
     if groq_key and len(cpp_code) < 3500:
         try:
             log(f"Coding with Groq fallback (max_tokens={GROQ_MAX_TOKENS})...")
-            code = sanitize_cpp_bounds(
+            code = clean_cpp_output(
                 call_openai_compat(
                     GROQ_URL,
                     groq_key,
@@ -287,6 +309,7 @@ def generate_code(
                     prompt,
                     max_tokens=GROQ_MAX_TOKENS,
                     retries=0,
+                    timeout=90,
                 )
             )
             if looks_complete_cpp(code):
@@ -312,24 +335,64 @@ def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
         key = clean_secret(os.environ.get("GEMINI", ""))
         if not key:
             return True, ""
-        out = call_gemini_text(key, prompt, timeout=90).strip()
+        out = call_gemini_text(key, prompt, timeout=AUDIT_TIMEOUT_SEC).strip()
     elif provider == "groq":
         key = clean_secret(os.environ.get("GROQ", ""))
         if not key:
             return True, ""
         out = call_openai_compat(
-            GROQ_URL, key, GROQ_MODEL, prompt, max_tokens=GROQ_AUDIT_MAX_TOKENS, retries=0
+            GROQ_URL,
+            key,
+            GROQ_MODEL,
+            prompt,
+            max_tokens=GROQ_AUDIT_MAX_TOKENS,
+            retries=0,
+            timeout=AUDIT_TIMEOUT_SEC,
         ).strip()
     else:
         key = clean_secret(os.environ.get("OPENROUTER", ""))
         if not key:
             return True, ""
         out = call_openai_compat(
-            OPENROUTER_URL, key, OPENROUTER_MODEL, prompt, max_tokens=2000, retries=0
+            OPENROUTER_URL,
+            key,
+            OPENROUTER_MODEL,
+            prompt,
+            max_tokens=2000,
+            retries=0,
+            timeout=AUDIT_TIMEOUT_SEC,
         ).strip()
 
     is_clean = out.upper().startswith("CLEAN") and len(out) <= 40
     return is_clean, out
+
+
+def audit_all_providers(cpp_code: str, round_idx: int) -> list[str]:
+    providers = ("gemini", "groq", "openrouter")
+    issues: list[str] = []
+
+    def _run(provider: str) -> tuple[str, bool, str]:
+        clean, report = audit_with_model(provider, cpp_code)
+        return provider, clean, report
+
+    with ThreadPoolExecutor(max_workers=len(providers)) as pool:
+        futures = {pool.submit(_run, p): p for p in providers}
+        try:
+            for fut in as_completed(futures, timeout=AUDIT_TIMEOUT_SEC + 15):
+                provider = futures[fut]
+                try:
+                    _, clean, report = fut.result(timeout=AUDIT_TIMEOUT_SEC)
+                    log(f"Audit [{provider}] round {round_idx}: {'CLEAN' if clean else 'ISSUES'}")
+                    if not clean and report:
+                        issues.append(f"[{provider}] {report}")
+                except Exception as exc:
+                    log(f"Audit [{provider}] skipped: {exc}")
+        except TimeoutError:
+            for fut, provider in futures.items():
+                if not fut.done():
+                    log(f"Audit [{provider}] skipped: timed out")
+
+    return issues
 
 
 def apply_bug_fixes(
@@ -357,7 +420,8 @@ def has_real_warnings(build_log: str) -> bool:
 
 
 def write_cpp(code: str) -> None:
-    open(CPP_FILE, "w", encoding="utf-8").write(code.rstrip() + "\n")
+    cleaned = clean_cpp_output(code)
+    open(CPP_FILE, "w", encoding="utf-8").write(cleaned.rstrip() + "\n")
 
 
 def main() -> None:
@@ -397,19 +461,10 @@ def main() -> None:
         code = apply_bug_fixes(code, build_log, version_label, compiler_warnings=build_log)
         write_cpp(code)
 
-    # Gemini + Groq + OpenRouter bug audit loop
+    # Parallel Gemini + Groq + OpenRouter bug audit loop
     all_clean = False
     for round_idx in range(1, MAX_REVIEW_ROUNDS + 1):
-        issues = []
-        for provider in ("gemini", "groq", "openrouter"):
-            try:
-                clean, report = audit_with_model(provider, code)
-                log(f"Audit [{provider}] round {round_idx}: {'CLEAN' if clean else 'ISSUES'}")
-                if not clean and report:
-                    issues.append(f"[{provider}] {report}")
-            except Exception as exc:
-                log(f"Audit [{provider}] skipped: {exc}")
-
+        issues = audit_all_providers(code, round_idx)
         if not issues:
             all_clean = True
             break
