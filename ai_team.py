@@ -1,4 +1,4 @@
-def build_full_rules_prompt(cpp_code: str, milestone: str) -> str:
+def build_coder_prompt(cpp_code: str, goal: str) -> str:
   return (
       "You are the lead C++17 programmer building the chess engine Nebula"
       " (Nebula.cpp).\n"
@@ -12,7 +12,7 @@ def build_full_rules_prompt(cpp_code: str, milestone: str) -> str:
       " passant captures, pawn promotion, "
       "check, checkmate, stalemate, threefold/fifty-move draw detection, search"
       " (alpha-beta / minimax), and a clean console play loop.\n\n"
-      f"Current milestone for THIS single run: {milestone}\n\n"
+      f"Current milestone for THIS single run: {goal}\n\n"
       "Strict Rules:\n"
       "- Keep all working code and #include headers intact unless upgrading or"
       " fixing a bug.\n"
@@ -24,3 +24,7 @@ def build_full_rules_prompt(cpp_code: str, milestone: str) -> str:
       " NO explanations, NO extra text.\n\n"
       f"Current Nebula.cpp:\n{cpp_code}"
   )
+
+
+if __name__ == "__main__":
+  main()
