@@ -22,7 +22,8 @@ jobs:
 
       - name: Run AI team on Nebula.cpp
         env:
+          PYTHONUNBUFFERED: "1"
           OPENROUTER: ${{ secrets.OPENROUTER }}
           GROQ: ${{ secrets.GROQ }}
           GEMINI: ${{ secrets.GEMINI }}
-        run: python ai_team.py
+        run: python -u ai_team.py
