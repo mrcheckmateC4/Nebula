@@ -374,15 +374,25 @@ int alphabeta(Board& b, int depth, int alpha, int beta) {
     return best;
 }
 
+void order_moves(std::vector<Move>& moves, const Board& b) {
+    for (auto& m : moves) {
+        Color c = WHITE;
+        if (b.piece_at(m.to, c) != NONE) m.score = 1000;
+        else m.score = 0;
+    }
+    std::sort(moves.begin(), moves.end(), [](const Move& a, const Move& b) { return a.score > b.score; });
+}
+
 Move choose_best_move(const Board& b, int depth) {
     auto moves = generate_legal_moves(b);
     if (moves.empty()) return {0, 0, NONE, 0};
+    order_moves(moves, b);
     Move best_move = moves.front();
-    int best_score = -1000000;
+    int best_score = -2000000;
     for (const auto& m : moves) {
         Board next = b;
         make_move(next, m);
-        int score = -alphabeta(next, depth - 1, -1000000, 1000000);
+        int score = -alphabeta(next, depth - 1, -2000000, 2000000);
         if (score > best_score) { best_score = score; best_move = m; }
     }
     return best_move;
