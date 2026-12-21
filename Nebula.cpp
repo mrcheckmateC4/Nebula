@@ -21,6 +21,16 @@ struct Move {
 
 namespace {
 
+int popcount(Bitboard b) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_popcountll(b);
+#else
+    int count = 0;
+    while (b) { b &= (b - 1); ++count; }
+    return count;
+#endif
+}
+
 const char* piece_glyph(Color c, PieceType t) {
     if (c == WHITE) {
         switch (t) {
@@ -316,11 +326,16 @@ void make_move(Board& b, const Move& m) {
 std::vector<Move> generate_legal_moves(const Board& b) {
     std::vector<Move> pseudo, legal;
     generate_pseudo_moves(b, pseudo);
-    for (const auto& m : pseudo) {
+    static const int val[6] = {100, 320, 330, 500, 900, 20000};
+    for (auto& m : pseudo) {
+        Color c = WHITE;
+        PieceType target = b.piece_at(m.to, c);
+        if (target != NONE && target < 6) m.score = val[target] - val[PAWN];
         Board copy = b;
         make_move(copy, m);
         if (!in_check(copy, b.side)) legal.push_back(m);
     }
+    std::sort(legal.begin(), legal.end(), [](const Move& a, const Move& b) { return a.score > b.score; });
     return legal;
 }
 
@@ -328,7 +343,7 @@ int evaluate(const Board& b) {
     static const int val[6] = {100, 320, 330, 500, 900, 20000};
     int score = 0;
     for (int t = 0; t < 6; ++t) {
-        score += (static_cast<int>(__builtin_popcountll(b.pieces[WHITE][t])) - static_cast<int>(__builtin_popcountll(b.pieces[BLACK][t]))) * val[t];
+        score += (popcount(b.pieces[WHITE][t]) - popcount(b.pieces[BLACK][t])) * val[t];
     }
     return (b.side == WHITE) ? score : -score;
 }
