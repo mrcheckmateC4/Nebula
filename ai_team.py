@@ -109,12 +109,12 @@ def write_version(val: float) -> str:
 def read_recent_milestones(limit: int = 12) -> list[str]:
     if not os.path.exists(MILESTONES_FILE):
         return []
-    lines = [
+    lines_out = [
         ln.strip()
         for ln in open(MILESTONES_FILE, "r", encoding="utf-8").read().splitlines()
         if ln.strip()
     ]
-    return lines[-limit:]
+    return lines_out[-limit:]
 
 
 def append_milestone(version_label: str, goal: str) -> None:
@@ -175,9 +175,9 @@ def unpack_packed_ifs(code: str) -> str:
 
 
 def sanitize_cpp_bounds(code: str) -> str:
-    lines = code.splitlines()
+    lines_in = code.splitlines()
     out = []
-    for line in lines:
+    for line in lines_in:
         if "pieces[" in line and "NONE" not in line and "if (" not in line:
             m = re.search(r"pieces\[[^\]]+\]\[([A-Za-z_]\w*)\]", line)
             if m and m.group(1) in ("pt", "type", "piece", "final_type", "cap_type"):
@@ -569,7 +569,8 @@ def audit_all_providers(cpp_code: str, round_idx: int) -> list[str]:
                 provider = futures[fut]
                 try:
                     _, clean, report = fut.result(timeout=AUDIT_TIMEOUT_SEC)
-                    log(f"Audit [{provider}] round {round_idx}: {'CLEAN' if clean else 'ISSUES'}")
+                    status = "CLEAN" if clean else "ISSUES"
+                    log(f"Audit [{provider}] round {round_idx}: {status}")
                     if not clean and report:
                         issues.append(f"[{provider}] {report}")
                 except Exception as exc:
@@ -633,6 +634,11 @@ def write_cpp(code: str) -> None:
 def main() -> None:
     version_num, version_label = read_version()
     log(f"Nebula AI team starting ({version_label})...")
+    nvidia_ok = bool(clean_secret(os.environ.get("NVIDIA", "")))
+    gemini_ok = bool(clean_secret(os.environ.get("GEMINI", "")))
+    openrouter_ok = bool(clean_secret(os.environ.get("OPENROUTER", "")))
+    groq_ok = bool(clean_secret(os.environ.get("GROQ", "")))
+    log(f"Secrets -> NVIDIA={nvidia_ok}, GEMINI={gemini_ok}, OPENROUTER={openrouter_ok}, GROQ={groq_ok}")
     if not os.path.exists(CPP_FILE):
         log(f"ERROR: {CPP_FILE} not found.")
         sys.exit(1)
@@ -712,4 +718,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()d
+    main()
