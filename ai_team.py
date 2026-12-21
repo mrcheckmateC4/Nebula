@@ -10,10 +10,28 @@ import urllib.request
 CPP_FILE = "Nebula.cpp"
 BIN_FILE = "nebula"
 VERSION_FILE = "VERSION"
-COMPILE_CMD = ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", CPP_FILE, "-o", BIN_FILE]
+COMPILE_CMD = [
+    "g++",
+    "-std=c++17",
+    "-O2",
+    "-Wall",
+    "-Wextra",
+    "-Werror",
+    CPP_FILE,
+    "-o",
+    BIN_FILE,
+]
 
+NVIDIA_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 GROQ_URL = "https://api.groq.com/openai/v1/chat/completions"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+NVIDIA_PRIMARY_MODEL = "moonshotai/kimi-k3.1-pro"
+NVIDIA_FALLBACK_MODELS = [
+    "nvidia/nemotron-3-ultra-550b-a55b",
+    "nvidia/nemotron-3.5-super-vl-120b-a12b",
+]
+
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 GROQ_MODEL = "qwen/qwen3.8-27b"
 GROQ_MAX_TOKENS = 900
@@ -23,7 +41,7 @@ OPENROUTER_MODEL = "openrouter/free"
 MAX_REVIEW_ROUNDS = 2
 MAX_REPAIR_ATTEMPTS = 2
 MAX_POST_AUDIT_REPAIRS = 2
-AUDIT_TIMEOUT_SEC = 35
+AUDIT_TIMEOUT_SEC = 45
 ALLOW_BUMP_ON_CLEAN_BUILD = True
 
 DEFAULT_HEADERS = {
@@ -40,7 +58,10 @@ def log(msg: str) -> None:
 
 
 def clean_secret(raw: str) -> str:
-    return raw.strip().strip("[]\"' \t\r\n")
+    val = raw.strip().strip("[]\"' \t\r\n")
+    if val.lower().startswith("bearer "):
+        val = val[7:].strip()
+    return val
 
 
 def clean_url(raw: str) -> str:
@@ -177,6 +198,7 @@ def call_openai_compat(
     model: str,
     prompt: str,
     extra_headers: dict | None = None,
+    extra_payload: dict | None = None,
     max_tokens: int = 6144,
     retries: int = 1,
     timeout: int = 120,
@@ -191,6 +213,8 @@ def call_openai_compat(
         "messages": [{"role": "user", "content": prompt}],
         "temperature": 0.2,
         "max_tokens": max_tokens,
+        "stream": False,
+        **(extra_payload or {}),
     }
     last_err = ""
     for attempt in range(retries + 1):
@@ -208,7 +232,28 @@ def call_openai_compat(
     raise RuntimeError(last_err)
 
 
-def call_gemini_planner(api_key: str, cpp_code: str, version_label: str) -> str:
+def call_nvidia_nim(
+    api_key: str,
+    model: str,
+    prompt: str,
+    reasoning_effort: str | None = None,
+    max_tokens: int = 16384,
+    timeout: int = 180,
+) -> str:
+    extra_payload = {"reasoning_effort": reasoning_effort} if reasoning_effort else None
+    return call_openai_compat(
+        NVIDIA_URL,
+        api_key,
+        model,
+        prompt,
+        extra_payload=extra_payload,
+        max_tokens=max_tokens,
+        retries=1,
+        timeout=timeout,
+    )
+
+
+def plan_milestone(cpp_code: str, version_label: str, default_goal: str) -> str:
     prompt = (
         f"You are the architect for Nebula.cpp ({version_label}, C++17 chess engine). "
         "Pick ONE concrete next milestone toward full FIDE rules, alpha-beta search, "
@@ -216,7 +261,37 @@ def call_gemini_planner(api_key: str, cpp_code: str, version_label: str) -> str:
         "engine replies. Reply with ONE short sentence only.\n\n"
         f"Current Nebula.cpp:\n{cpp_code[:12000]}"
     )
-    return call_gemini_text(api_key, prompt, timeout=90).splitlines()[0].strip()
+
+    nvidia_key = clean_secret(os.environ.get("NVIDIA", ""))
+    if nvidia_key:
+        for model in (NVIDIA_PRIMARY_MODEL, *NVIDIA_FALLBACK_MODELS):
+            try:
+                effort = "high" if model == NVIDIA_PRIMARY_MODEL else None
+                out = call_nvidia_nim(
+                    nvidia_key,
+                    model,
+                    prompt,
+                    reasoning_effort=effort,
+                    max_tokens=256,
+                    timeout=90,
+                )
+                line = out.splitlines()[0].strip() if out.strip() else ""
+                if line:
+                    return line
+            except Exception as exc:
+                log(f"Planner NVIDIA [{model}] failed: {exc}")
+
+    gemini_key = clean_secret(os.environ.get("GEMINI", ""))
+    if gemini_key:
+        try:
+            out = call_gemini_text(gemini_key, prompt, timeout=90)
+            line = out.splitlines()[0].strip() if out.strip() else ""
+            if line:
+                return line
+        except Exception as exc:
+            log(f"Planner Gemini failed: {exc}")
+
+    return default_goal
 
 
 def build_coder_prompt(
@@ -238,7 +313,7 @@ def build_coder_prompt(
         "Rules:\n"
         "- Keep all working code, #include headers, and int main(...) intact.\n"
         "- PieceType NONE is 6; NEVER index pieces[color][type] with NONE or >= 6.\n"
-        "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra: never put two if statements "
+        "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra -Werror: never put two if statements "
         "on one line, no unused variables, no unused helper functions.\n"
         "- Print the board using Unicode chess pieces (♔♕♖♗♘♙ / ♚♛♜♝♞♟ and ·) with a-h and 1-8.\n"
         "- Support SAN (e4, Nf3, O-O) and UCI (e2e4) input and engine replies.\n"
@@ -253,15 +328,40 @@ def generate_code(
     version_label: str,
     compiler_warnings: str = "",
 ) -> str:
+    nvidia_key = clean_secret(os.environ.get("NVIDIA", ""))
     gemini_key = clean_secret(os.environ.get("GEMINI", ""))
     openrouter_key = clean_secret(os.environ.get("OPENROUTER", ""))
     groq_key = clean_secret(os.environ.get("GROQ", ""))
     prompt = build_coder_prompt(cpp_code, goal, version_label, compiler_warnings=compiler_warnings)
     errors = []
 
+    if nvidia_key:
+        nvidia_chain = [
+            (NVIDIA_PRIMARY_MODEL, "high", 180),
+            *((m, None, 150) for m in NVIDIA_FALLBACK_MODELS),
+        ]
+        for model, effort, timeout in nvidia_chain:
+            try:
+                log(f"Coding with NVIDIA NIM ({model})...")
+                raw = call_nvidia_nim(
+                    nvidia_key,
+                    model,
+                    prompt,
+                    reasoning_effort=effort,
+                    max_tokens=16384,
+                    timeout=timeout,
+                )
+                code = clean_cpp_output(raw)
+                if looks_complete_cpp(code):
+                    return code
+                errors.append(f"NVIDIA {model}: truncated or missing main()")
+            except Exception as exc:
+                errors.append(f"NVIDIA {model}: {exc}")
+                log(f"NVIDIA {model} failed: {exc}")
+
     if gemini_key:
         try:
-            log("Coding with Gemini...")
+            log("Coding with Gemini fallback...")
             code = clean_cpp_output(call_gemini_text(gemini_key, prompt, timeout=120))
             if looks_complete_cpp(code):
                 return code
@@ -297,7 +397,7 @@ def generate_code(
 
     if groq_key and len(cpp_code) < 3500:
         try:
-            log(f"Coding with Groq fallback (max_tokens={GROQ_MAX_TOKENS})...")
+            log(f"Coding with Groq last-resort fallback (max_tokens={GROQ_MAX_TOKENS})...")
             code = clean_cpp_output(
                 call_openai_compat(
                     GROQ_URL,
@@ -335,25 +435,24 @@ def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
         "If there are no crashes/UB/compile errors, reply with EXACTLY: CLEAN\n\n"
         f"{cpp_code[:14000]}"
     )
-    if provider == "gemini":
+    if provider == "nvidia":
+        key = clean_secret(os.environ.get("NVIDIA", ""))
+        if not key:
+            return True, ""
+        out = call_nvidia_nim(
+            key,
+            NVIDIA_PRIMARY_MODEL,
+            prompt,
+            reasoning_effort="low",
+            max_tokens=2048,
+            timeout=AUDIT_TIMEOUT_SEC,
+        ).strip()
+    elif provider == "gemini":
         key = clean_secret(os.environ.get("GEMINI", ""))
         if not key:
             return True, ""
         out = call_gemini_text(key, prompt, timeout=AUDIT_TIMEOUT_SEC).strip()
-    elif provider == "groq":
-        key = clean_secret(os.environ.get("GROQ", ""))
-        if not key:
-            return True, ""
-        out = call_openai_compat(
-            GROQ_URL,
-            key,
-            GROQ_MODEL,
-            prompt,
-            max_tokens=GROQ_AUDIT_MAX_TOKENS,
-            retries=0,
-            timeout=AUDIT_TIMEOUT_SEC,
-        ).strip()
-    else:
+    elif provider == "openrouter":
         key = clean_secret(os.environ.get("OPENROUTER", ""))
         if not key:
             return True, ""
@@ -366,12 +465,25 @@ def audit_with_model(provider: str, cpp_code: str) -> tuple[bool, str]:
             retries=0,
             timeout=AUDIT_TIMEOUT_SEC,
         ).strip()
+    else:
+        key = clean_secret(os.environ.get("GROQ", ""))
+        if not key:
+            return True, ""
+        out = call_openai_compat(
+            GROQ_URL,
+            key,
+            GROQ_MODEL,
+            prompt,
+            max_tokens=GROQ_AUDIT_MAX_TOKENS,
+            retries=0,
+            timeout=AUDIT_TIMEOUT_SEC,
+        ).strip()
 
     return is_audit_clean(out), out
 
 
 def audit_all_providers(cpp_code: str, round_idx: int) -> list[str]:
-    providers = ("gemini", "groq", "openrouter")
+    providers = ("nvidia", "gemini", "openrouter", "groq")
     issues: list[str] = []
 
     def _run(provider: str) -> tuple[str, bool, str]:
@@ -381,7 +493,7 @@ def audit_all_providers(cpp_code: str, round_idx: int) -> list[str]:
     with ThreadPoolExecutor(max_workers=len(providers)) as pool:
         futures = {pool.submit(_run, p): p for p in providers}
         try:
-            for fut in as_completed(futures, timeout=AUDIT_TIMEOUT_SEC + 10):
+            for fut in as_completed(futures, timeout=AUDIT_TIMEOUT_SEC + 15):
                 provider = futures[fut]
                 try:
                     _, clean, report = fut.result(timeout=AUDIT_TIMEOUT_SEC)
@@ -435,17 +547,11 @@ def main() -> None:
         sys.exit(1)
 
     original_code = open(CPP_FILE, "r", encoding="utf-8").read()
-    gemini_key = clean_secret(os.environ.get("GEMINI", ""))
-
     default_goal = (
         "Improve legal move generation, SAN/UCI input parsing with clear illegal-move feedback, "
         "alpha-beta search, and console engine replies."
     )
-    try:
-        goal = call_gemini_planner(gemini_key, original_code, version_label) if gemini_key else default_goal
-    except Exception as exc:
-        log(f"Planner fallback: {exc}")
-        goal = default_goal
+    goal = plan_milestone(original_code, version_label, default_goal)
 
     log(f"Goal: {goal}")
     code = generate_code(original_code, goal, version_label)
