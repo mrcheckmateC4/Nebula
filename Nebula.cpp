@@ -114,11 +114,12 @@ struct Board {
         if (sq < 0 || sq >= 64) return NONE;
         Bitboard mask = 1ULL << sq;
         for (int c = 0; c < 2; ++c) {
-            if (!(occupancy[c] & mask)) continue;
-            for (int t = 0; t < 6; ++t) {
-                if (pieces[c][t] & mask) {
-                    out_color = static_cast<Color>(c);
-                    return static_cast<PieceType>(t);
+            if (occupancy[c] & mask) {
+                for (int t = 0; t < 6; ++t) {
+                    if (pieces[c][t] & mask) {
+                        out_color = static_cast<Color>(c);
+                        return static_cast<PieceType>(t);
+                    }
                 }
             }
         }
@@ -345,7 +346,9 @@ std::vector<Move> generate_legal_moves(const Board& b) {
 int evaluate(const Board& b) {
     static const int val[6] = {100, 320, 330, 500, 900, 20000};
     int score = 0;
-    for (int t = 0; t < 6; ++t) score += (static_cast<int>(__builtin_popcountll(b.pieces[WHITE][t])) - static_cast<int>(__builtin_popcountll(b.pieces[BLACK][t]))) * val[t];
+    for (int t = 0; t < 6; ++t) {
+        score += (static_cast<int>(__builtin_popcountll(b.pieces[WHITE][t])) - static_cast<int>(__builtin_popcountll(b.pieces[BLACK][t]))) * val[t];
+    }
     return (b.side == WHITE) ? score : -score;
 }
 
