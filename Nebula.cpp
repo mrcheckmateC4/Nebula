@@ -321,12 +321,7 @@ void make_move(Board& b, const Move& m) {
         else if (m.from == 4 && m.to == 2) { b.pieces[WHITE][ROOK] &= ~(1ULL << 0); b.occupancy[WHITE] &= ~(1ULL << 0); b.pieces[WHITE][ROOK] |= (1ULL << 3); b.occupancy[WHITE] |= (1ULL << 3); }
         else if (m.from == 60 && m.to == 62) { b.pieces[BLACK][ROOK] &= ~(1ULL << 63); b.occupancy[BLACK] &= ~(1ULL << 63); b.pieces[BLACK][ROOK] |= (1ULL << 61); b.occupancy[BLACK] |= (1ULL << 61); }
         else if (m.from == 60 && m.to == 58) { b.pieces[BLACK][ROOK] &= ~(1ULL << 56); b.occupancy[BLACK] &= ~(1ULL << 56); b.pieces[BLACK][ROOK] |= (1ULL << 59); b.occupancy[BLACK] |= (1ULL << 59); }
-        b.castling &= (us == WHITE) ? ~3 : ~12;
     }
-    if (m.from == 0 || m.to == 0) b.castling &= ~2;
-    if (m.from == 7 || m.to == 7) b.castling &= ~1;
-    if (m.from == 56 || m.to == 56) b.castling &= ~8;
-    if (m.from == 63 || m.to == 63) b.castling &= ~4;
     b.en_passant = (moved_type == PAWN && std::abs(m.to - m.from) == 16) ? (m.from + m.to) / 2 : -1;
     if (us == BLACK) ++b.fullmove;
     b.side = them;
