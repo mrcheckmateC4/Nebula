@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
 import re
@@ -10,6 +11,7 @@ import urllib.request
 CPP_FILE = "Nebula.cpp"
 BIN_FILE = "nebula"
 VERSION_FILE = "VERSION"
+MILESTONES_FILE = "MILESTONES.txt"
 COMPILE_CMD = [
     "g++",
     "-std=c++17",
@@ -42,7 +44,21 @@ MAX_REVIEW_ROUNDS = 2
 MAX_REPAIR_ATTEMPTS = 2
 MAX_POST_AUDIT_REPAIRS = 2
 AUDIT_TIMEOUT_SEC = 45
+REQUIRE_CODE_CHANGE = True
 ALLOW_BUMP_ON_CLEAN_BUILD = True
+
+FEATURE_ROTATION_QUEUE = [
+    "Implement legal move generation with check/pin filtering and move legality checks.",
+    "Add castling rights tracking and king-side/queen-side castling move generation and execution.",
+    "Add en passant capture detection, EP square state updates, and SAN/UCI parsing support.",
+    "Add pawn promotion handling (q, r, b, n) in both UCI (e7e8q) and SAN (e8=Q) formats.",
+    "Add game-over detection for checkmate, stalemate, and insufficient material with clear status output.",
+    "Add Zobrist hashing and a transposition table to speed up alpha-beta search.",
+    "Add MVV-LVA move ordering and killer/history heuristics to alpha-beta search.",
+    "Add quiescence search after alpha-beta to eliminate horizon tacticals.",
+    "Add iterative deepening with perft(depth) verification command in the console loop.",
+    "Add repetition draw detection (threefold/history) and fifty-move rule counter.",
+]
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -88,6 +104,39 @@ def write_version(val: float) -> str:
     with open(VERSION_FILE, "w", encoding="utf-8") as f:
         f.write(label + "\n")
     return label
+
+
+def read_recent_milestones(limit: int = 12) -> list[str]:
+    if not os.path.exists(MILESTONES_FILE):
+        return []
+    lines = [
+        ln.strip()
+        for ln in open(MILESTONES_FILE, "r", encoding="utf-8").read().splitlines()
+        if ln.strip()
+    ]
+    return lines[-limit:]
+
+
+def append_milestone(version_label: str, goal: str) -> None:
+    entry = f"{version_label}: {goal}\n"
+    with open(MILESTONES_FILE, "a", encoding="utf-8") as f:
+        f.write(entry)
+
+
+def code_fingerprint(code: str) -> str:
+    normalized = re.sub(r"//.*?$|/\*.*?\*/", "", code, flags=re.MULTILINE | re.DOTALL)
+    normalized = re.sub(r"\s+", " ", normalized).strip()
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
+
+
+def pick_next_rotation_goal(recent_milestones: list[str]) -> str:
+    history_blob = "\n".join(recent_milestones).lower()
+    for candidate in FEATURE_ROTATION_QUEUE:
+        key_phrase = candidate.split(" with ")[0].split(" in ")[0].lower()
+        if key_phrase not in history_blob:
+            return candidate
+    idx = len(recent_milestones) % len(FEATURE_ROTATION_QUEUE)
+    return f"{FEATURE_ROTATION_QUEUE[idx]} (deeper test coverage and edge-case hardening)"
 
 
 def http_post_json(url: str, headers: dict, payload: dict, timeout: int = 90) -> dict:
@@ -253,12 +302,18 @@ def call_nvidia_nim(
     )
 
 
-def plan_milestone(cpp_code: str, version_label: str, default_goal: str) -> str:
+def plan_milestone(
+    cpp_code: str,
+    version_label: str,
+    recent_milestones: list[str],
+    default_goal: str,
+) -> str:
+    history_text = "\n".join(f"- {m}" for m in recent_milestones) if recent_milestones else "- (none yet)"
     prompt = (
         f"You are the architect for Nebula.cpp ({version_label}, C++17 chess engine). "
-        "Pick ONE concrete next milestone toward full FIDE rules, alpha-beta search, "
-        "and an interactive console loop supporting SAN (e4, Nf3) and UCI (e2e4) with "
-        "engine replies. Reply with ONE short sentence only.\n\n"
+        "Pick ONE concrete NEW feature milestone that has NOT been implemented yet.\n"
+        f"Already completed milestones:\n{history_text}\n\n"
+        "Reply with ONE short sentence only.\n\n"
         f"Current Nebula.cpp:\n{cpp_code[:12000]}"
     )
 
@@ -276,7 +331,7 @@ def plan_milestone(cpp_code: str, version_label: str, default_goal: str) -> str:
                     timeout=90,
                 )
                 line = out.splitlines()[0].strip() if out.strip() else ""
-                if line:
+                if line and line.lower() not in "\n".join(recent_milestones).lower():
                     return line
             except Exception as exc:
                 log(f"Planner NVIDIA [{model}] failed: {exc}")
@@ -286,7 +341,7 @@ def plan_milestone(cpp_code: str, version_label: str, default_goal: str) -> str:
         try:
             out = call_gemini_text(gemini_key, prompt, timeout=90)
             line = out.splitlines()[0].strip() if out.strip() else ""
-            if line:
+            if line and line.lower() not in "\n".join(recent_milestones).lower():
                 return line
         except Exception as exc:
             log(f"Planner Gemini failed: {exc}")
@@ -299,6 +354,7 @@ def build_coder_prompt(
     goal: str,
     version_label: str,
     compiler_warnings: str = "",
+    force_new_feature: bool = False,
 ) -> str:
     warning_block = ""
     if compiler_warnings:
@@ -306,12 +362,19 @@ def build_coder_prompt(
             "Compiler warnings/errors to eliminate completely:\n"
             f"{compiler_warnings[:2500]}\n\n"
         )
+    novelty_rule = (
+        "- CRITICAL: You MUST add real new C++ logic/functions for this milestone; "
+        "do NOT return an unchanged or comment-only copy.\n"
+        if force_new_feature
+        else ""
+    )
     return (
         f"You are the lead C++17 programmer building Nebula.cpp ({version_label}).\n"
-        f"Milestone: {goal}\n\n"
+        f"NEW Milestone to implement: {goal}\n\n"
         f"{warning_block}"
         "Rules:\n"
         "- Keep all working code, #include headers, and int main(...) intact.\n"
+        f"{novelty_rule}"
         "- PieceType NONE is 6; NEVER index pieces[color][type] with NONE or >= 6.\n"
         "- Zero warnings under g++ -std=c++17 -O2 -Wall -Wextra -Werror: never put two if statements "
         "on one line, no unused variables, no unused helper functions.\n"
@@ -327,12 +390,19 @@ def generate_code(
     goal: str,
     version_label: str,
     compiler_warnings: str = "",
+    force_new_feature: bool = False,
 ) -> str:
     nvidia_key = clean_secret(os.environ.get("NVIDIA", ""))
     gemini_key = clean_secret(os.environ.get("GEMINI", ""))
     openrouter_key = clean_secret(os.environ.get("OPENROUTER", ""))
     groq_key = clean_secret(os.environ.get("GROQ", ""))
-    prompt = build_coder_prompt(cpp_code, goal, version_label, compiler_warnings=compiler_warnings)
+    prompt = build_coder_prompt(
+        cpp_code,
+        goal,
+        version_label,
+        compiler_warnings=compiler_warnings,
+        force_new_feature=force_new_feature,
+    )
     errors = []
 
     if nvidia_key:
@@ -358,6 +428,8 @@ def generate_code(
             except Exception as exc:
                 errors.append(f"NVIDIA {model}: {exc}")
                 log(f"NVIDIA {model} failed: {exc}")
+    else:
+        log("NVIDIA secret missing/empty; skipping NVIDIA NIM chain.")
 
     if gemini_key:
         try:
@@ -530,6 +602,25 @@ def compile_nebula() -> tuple[bool, str]:
     return proc.returncode == 0, output
 
 
+def smoke_test_nebula() -> tuple[bool, str]:
+    try:
+        proc = subprocess.run(
+            [f"./{BIN_FILE}"],
+            input="e2e4\nquit\n",
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except Exception as exc:
+        return False, str(exc)
+    out = proc.stdout + "\n" + proc.stderr
+    if proc.returncode != 0:
+        return False, f"non-zero exit {proc.returncode}: {out[:400]}"
+    if "Nebula:" not in out:
+        return False, f"missing 'Nebula:' reply in output: {out[:400]}"
+    return True, "ok"
+
+
 def has_real_warnings(build_log: str) -> bool:
     return "warning:" in build_log.lower()
 
@@ -547,14 +638,14 @@ def main() -> None:
         sys.exit(1)
 
     original_code = open(CPP_FILE, "r", encoding="utf-8").read()
-    default_goal = (
-        "Improve legal move generation, SAN/UCI input parsing with clear illegal-move feedback, "
-        "alpha-beta search, and console engine replies."
-    )
-    goal = plan_milestone(original_code, version_label, default_goal)
+    orig_fp = code_fingerprint(original_code)
+    recent_milestones = read_recent_milestones()
+    default_goal = pick_next_rotation_goal(recent_milestones)
 
+    goal = plan_milestone(original_code, version_label, recent_milestones, default_goal)
     log(f"Goal: {goal}")
-    code = generate_code(original_code, goal, version_label)
+
+    code = generate_code(original_code, goal, version_label, force_new_feature=True)
     write_cpp(code)
 
     for attempt in range(1, MAX_REPAIR_ATTEMPTS + 2):
@@ -598,15 +689,27 @@ def main() -> None:
         log(f"FINAL BUILD GATE FAILED; restored {CPP_FILE}:\n{final_build_log}")
         sys.exit(1)
 
+    smoke_ok, smoke_msg = smoke_test_nebula()
+    if not smoke_ok:
+        write_cpp(original_code)
+        log(f"SMOKE TEST FAILED ({smoke_msg}); restored {CPP_FILE}.")
+        sys.exit(1)
+
+    final_code = open(CPP_FILE, "r", encoding="utf-8").read()
+    if REQUIRE_CODE_CHANGE and code_fingerprint(final_code) == orig_fp:
+        log("NO NEW CODE CHANGE DETECTED; keeping current VERSION without bump.")
+        sys.exit(1)
+
     if not all_clean and not ALLOW_BUMP_ON_CLEAN_BUILD:
         log(f"Audit still reported issues after {MAX_REVIEW_ROUNDS} rounds; keeping {version_label}.")
         sys.exit(1)
 
     next_version = round(version_num + 0.1, 1)
     new_label = write_version(next_version)
+    append_milestone(new_label, goal)
     status = "0 bugs/warnings" if all_clean else "0 compile errors/warnings (audit nitpicks ignored)"
     log(f"SUCCESS: {status}. Version bumped {version_label} -> {new_label}")
 
 
 if __name__ == "__main__":
-    main()
+    main()d
