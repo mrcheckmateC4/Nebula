@@ -316,12 +316,6 @@ void make_move(Board& b, const Move& m) {
     if (final_type == NONE || final_type < 0 || final_type >= 6) return;
     if (final_type == NONE || final_type < 0 || final_type >= 6) return;
     b.pieces[us][final_type] |= (1ULL << m.to); b.occupancy[us] |= (1ULL << m.to);
-    if (moved_type == KING) {
-        if (m.from == 4 && m.to == 6) { b.pieces[WHITE][ROOK] &= ~(1ULL << 7); b.occupancy[WHITE] &= ~(1ULL << 7); b.pieces[WHITE][ROOK] |= (1ULL << 5); b.occupancy[WHITE] |= (1ULL << 5); }
-        else if (m.from == 4 && m.to == 2) { b.pieces[WHITE][ROOK] &= ~(1ULL << 0); b.occupancy[WHITE] &= ~(1ULL << 0); b.pieces[WHITE][ROOK] |= (1ULL << 3); b.occupancy[WHITE] |= (1ULL << 3); }
-        else if (m.from == 60 && m.to == 62) { b.pieces[BLACK][ROOK] &= ~(1ULL << 63); b.occupancy[BLACK] &= ~(1ULL << 63); b.pieces[BLACK][ROOK] |= (1ULL << 61); b.occupancy[BLACK] |= (1ULL << 61); }
-        else if (m.from == 60 && m.to == 58) { b.pieces[BLACK][ROOK] &= ~(1ULL << 56); b.occupancy[BLACK] &= ~(1ULL << 56); b.pieces[BLACK][ROOK] |= (1ULL << 59); b.occupancy[BLACK] |= (1ULL << 59); }
-    }
     b.en_passant = (moved_type == PAWN && std::abs(m.to - m.from) == 16) ? (m.from + m.to) / 2 : -1;
     if (us == BLACK) ++b.fullmove;
     b.side = them;
@@ -347,10 +341,27 @@ int evaluate(const Board& b) {
     return (b.side == WHITE) ? score : -score;
 }
 
+int quiescence(Board& b, int alpha, int beta) {
+    int stand_pat = evaluate(b);
+    if (stand_pat >= beta) return beta;
+    if (alpha < stand_pat) alpha = stand_pat;
+    auto moves = generate_legal_moves(b);
+    for (const auto& m : moves) {
+        Color c = WHITE;
+        if (b.piece_at(m.to, c) == NONE) continue;
+        Board next = b;
+        make_move(next, m);
+        int score = -quiescence(next, -beta, -alpha);
+        if (score >= beta) return beta;
+        if (score > alpha) alpha = score;
+    }
+    return alpha;
+}
+
 int alphabeta(Board& b, int depth, int alpha, int beta) {
+    if (depth == 0) return quiescence(b, alpha, beta);
     auto moves = generate_legal_moves(b);
     if (moves.empty()) return in_check(b, b.side) ? -100000 - depth : 0;
-    if (depth == 0) return evaluate(b);
     int best = -1000000;
     for (const auto& m : moves) {
         Board next = b;
