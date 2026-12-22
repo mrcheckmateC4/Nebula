@@ -3,3 +3,4 @@
 1.2v: The user wants me to act as the architect for Nebula.cpp (1.1v, C++17 chess engine). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet.
 1.3v: The user wants me to act as the architect for Nebula.cpp (1.2v, C++17 chess engine). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet. The reply must be ONE short sentence only.
 1.4v: The user wants me to act as the architect for Nebula.cpp (1.3v, C++17 chess engine). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet. The reply must be ONE short sentence only.
+1.5v: The user wants me to act as the architect for Nebula.cpp (1.4v, C++17 chess engine). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet. The reply must be ONE short sentence only.
