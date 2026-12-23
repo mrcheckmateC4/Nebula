@@ -7,3 +7,4 @@
 1.6v: The user wants me to act as the architect for Nebula.cpp (1.5v, C++17 chess engine) and pick ONE concrete NEW feature milestone that has NOT been implemented yet. I need to reply with ONE short sentence only.
 1.7v: The user wants me to act as the architect for Nebula.cpp (1.6v, C++17 chess engine) and pick ONE concrete NEW feature milestone that has NOT been implemented yet. I need to reply with ONE short sentence only.
 1.8v: The user wants me to act as the architect for Nebula.cpp (1.7v, C++17 chess engine) and pick ONE concrete NEW feature milestone that has NOT been implemented yet. I need to reply with ONE short sentence only.
+1.9v: The user wants me to pick ONE concrete NEW feature milestone for Nebula.cpp version 1.8 (based on 1.7v). I need to look at the current code to understand what's implemented and what's missing.
