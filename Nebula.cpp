@@ -272,8 +272,7 @@ uint64_t compute_hash(const Board& b) {
         for (int t = 0; t < 6; ++t) {
             Bitboard bb = b.pieces[c][t];
             while (bb) {
-                int sq = __builtin_ctzll(bb);
-                h ^= zobrist_pieces[c][t][sq];
+                h ^= zobrist_pieces[c][t][__builtin_ctzll(bb)];
                 bb &= bb - 1;
             }
         }
@@ -337,8 +336,7 @@ bool is_square_attacked(const Board& b, int sq, Color attacker) {
 bool in_check(const Board& b, Color side) {
     Bitboard king_bb = b.pieces[side][KING];
     if (!king_bb) return false;
-    int king_sq = __builtin_ctzll(king_bb);
-    return is_square_attacked(b, king_sq, (side == WHITE) ? BLACK : WHITE);
+    return is_square_attacked(b, __builtin_ctzll(king_bb), (side == WHITE) ? BLACK : WHITE);
 }
 
 void generate_pseudo_moves(const Board& b, std::vector<Move>& moves) {
@@ -495,8 +493,9 @@ int evaluate(const Board& b) {
         for (int t = 0; t < 6; ++t) {
             Bitboard bb = b.pieces[c][t];
             while (bb) {
-                score += (c == WHITE ? 1 : -1) * val[t];
-                bb &= (bb - 1);
+                int s = (c == WHITE ? 1 : -1) * val[t];
+                score += s;
+                bb &= bb - 1;
             }
         }
     }
