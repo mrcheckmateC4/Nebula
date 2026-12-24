@@ -9,6 +9,16 @@
 #include <string>
 #include <vector>
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#pragma intrinsic(_BitScanForward64)
+inline int __builtin_ctzll(uint64_t mask) {
+    unsigned long where;
+    _BitScanForward64(&where, mask);
+    return static_cast<int>(where);
+}
+#endif
+
 using Bitboard = uint64_t;
 
 enum Color { WHITE, BLACK };
@@ -272,8 +282,9 @@ uint64_t compute_hash(const Board& b) {
         for (int t = 0; t < 6; ++t) {
             Bitboard bb = b.pieces[c][t];
             while (bb) {
-                h ^= zobrist_pieces[c][t][__builtin_ctzll(bb)];
-                bb &= bb - 1;
+                int sq = __builtin_ctzll(bb);
+                h ^= zobrist_pieces[c][t][sq];
+                bb &= (bb - 1);
             }
         }
     }
@@ -420,10 +431,8 @@ void make_move(Board& b, const Move& m) {
     PieceType moved_type = b.piece_at(m.from, dummy_c);
     Color cap_c = WHITE;
     PieceType cap_t = b.piece_at(m.to, cap_c);
-    
     if (moved_type == PAWN || cap_t != NONE) b.halfmove_clock = 0;
     else b.halfmove_clock++;
-
     if (moved_type == PAWN && m.to == b.en_passant) {
         int cap_sq = (us == WHITE) ? (m.to - 8) : (m.to + 8);
         b.pieces[them][PAWN] &= ~(1ULL << cap_sq);
@@ -441,7 +450,6 @@ void make_move(Board& b, const Move& m) {
             }
         }
     }
-
     b.pieces[us][moved_type] &= ~(1ULL << m.from);
     b.occupancy[us] &= ~(1ULL << m.from);
     PieceType final_type = (m.promotion != NONE) ? m.promotion : moved_type;
@@ -449,7 +457,6 @@ void make_move(Board& b, const Move& m) {
     if (final_type == NONE || final_type < 0 || final_type >= 6) return;
     b.pieces[us][final_type] |= (1ULL << m.to);
     b.occupancy[us] |= (1ULL << m.to);
-
     if (moved_type == KING) {
         if (us == WHITE) {
             b.castling &= ~3;
@@ -495,7 +502,7 @@ int evaluate(const Board& b) {
             while (bb) {
                 int s = (c == WHITE ? 1 : -1) * val[t];
                 score += s;
-                bb &= bb - 1;
+                bb &= (bb - 1);
             }
         }
     }
