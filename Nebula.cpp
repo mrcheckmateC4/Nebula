@@ -8,6 +8,7 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <chrono>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -36,7 +37,7 @@ struct TTEntry {
     int depth = 0;
     int score = 0;
     int flag = 0;
-    Move best_move{};
+    Move best_move{0, 0, NONE, 0};
 };
 
 class TranspositionTable {
@@ -150,7 +151,7 @@ int count_set_bits(Bitboard b) {
     return count;
 }
 
-} // namespace
+}
 
 struct Board {
     Bitboard pieces[2][6]{};
@@ -299,7 +300,7 @@ bool is_square_attacked(const Board& b, int sq, Color attacker) {
         if (r < 7 && f > 0 && (b.pieces[BLACK][PAWN] & (1ULL << ((r + 1) * 8 + (f - 1))))) return true;
         if (r < 7 && f < 7 && (b.pieces[BLACK][PAWN] & (1ULL << ((r + 1) * 8 + (f + 1))))) return true;
     }
-    static const int knight_offsets[8][2] = {{-2, -1}, {-2, 1}, {-1, -2}, {-1, 2}, {1, -2}, {1, 2}, {2, -1}, {2, 1}};
+    const int knight_offsets[8][2] = {{-2, -1}, {-2, 1}, {-1, -2}, {-1, 2}, {1, -2}, {1, 2}, {2, -1}, {2, 1}};
     for (const auto& off : knight_offsets) {
         int nr = r + off[0], nf = f + off[1];
         if (nr >= 0 && nr < 8 && nf >= 0 && nf < 8 && (b.pieces[attacker][KNIGHT] & (1ULL << (nr * 8 + nf)))) return true;
@@ -312,7 +313,7 @@ bool is_square_attacked(const Board& b, int sq, Color attacker) {
         }
     }
     Bitboard all = b.get_all();
-    static const int ortho[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    const int ortho[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     for (const auto& dir : ortho) {
         int nr = r + dir[0], nf = f + dir[1];
         while (nr >= 0 && nr < 8 && nf >= 0 && nf < 8) {
@@ -324,7 +325,7 @@ bool is_square_attacked(const Board& b, int sq, Color attacker) {
             nr += dir[0]; nf += dir[1];
         }
     }
-    static const int diag[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    const int diag[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     for (const auto& dir : diag) {
         int nr = r + dir[0], nf = f + dir[1];
         while (nr >= 0 && nr < 8 && nf >= 0 && nf < 8) {
@@ -370,7 +371,7 @@ void generate_pseudo_moves(const Board& b, std::vector<Move>& moves) {
             if (nf >= 0 && nf < 8 && nr >= 0 && nr < 8 && ((b.occupancy[them] & (1ULL << target)) || target == b.en_passant)) add_pawn(sq, target, nr == promo_rank);
         }
     }
-    static const int knight_offsets[8][2] = {{-2, -1}, {-2, 1}, {-1, -2}, {-1, 2}, {1, -2}, {1, 2}, {2, -1}, {2, 1}};
+    const int knight_offsets[8][2] = {{-2, -1}, {-2, 1}, {-1, -2}, {-1, 2}, {1, -2}, {1, 2}, {2, -1}, {2, 1}};
     for (int sq = 0; sq < 64; ++sq) {
         if (!(b.pieces[us][KNIGHT] & (1ULL << sq))) continue;
         for (const auto& off : knight_offsets) {
@@ -393,9 +394,9 @@ void generate_pseudo_moves(const Board& b, std::vector<Move>& moves) {
             }
         }
     };
-    static const int ortho[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-    static const int diag[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-    static const int king_dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    const int ortho[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    const int diag[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
+    const int king_dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     gen_rays(BISHOP, diag, 4); gen_rays(ROOK, ortho, 4); gen_rays(QUEEN, king_dirs, 8);
     for (int sq = 0; sq < 64; ++sq) {
         if (!(b.pieces[us][KING] & (1ULL << sq))) continue;
@@ -483,7 +484,7 @@ std::vector<Move> generate_legal_moves(const Board& b) {
 }
 
 int evaluate(const Board& b) {
-    static const int pst[6][64] = {
+    const int pst[6][64] = {
         {0,0,0,0,0,0,0,0, 5,5,5,5,5,5,5,5, 1,1,2,3,3,2,1,1, 0,0,0,2,2,0,0,0, 0,0,0,2,2,0,0,0, 1,0,0,0,0,0,0,1, 5,5,5,-5,-5,5,5,5, 0,0,0,0,0,0,0,0},
         {-5,-4,-3,-3,-3,-3,-4,-5, -4,-2,0,0,0,0,-2,-4, -3,0,1,1,1,1,0,-3, -3,0,1,2,2,1,0,-3, -3,0,1,2,2,1,0,-3, -3,0,1,1,1,1,0,-3, -4,-2,0,0,0,0,-2,-4, -5,-4,-3,-3,-3,-3,-4,-5},
         {-2,-1,-1,-1,-1,-1,-1,-2, -1,0,0,0,0,0,0,-1, -1,0,0,1,1,0,0,-1, -1,0,1,1,1,1,0,-1, -1,0,1,1,1,1,0,-1, -1,0,0,1,1,0,0,-1, -1,0,0,0,0,0,0,-1, -2,-1,-1,-1,-1,-1,-1,-2},
@@ -555,7 +556,7 @@ int alphabeta(Board& b, int depth, int alpha, int beta) {
     return best;
 }
 
-Move choose_best_move(const Board& b, int depth) {
+Move choose_best_move(const Board& b, int max_depth) {
     auto moves = generate_legal_moves(b);
     if (moves.empty()) return {0, 0, NONE, 0};
     Move best_move = moves.front();
@@ -563,7 +564,7 @@ Move choose_best_move(const Board& b, int depth) {
     for (const auto& m : moves) {
         Board next = b;
         make_move(next, m);
-        int score = -alphabeta(next, depth - 1, -2000000, 2000000);
+        int score = -alphabeta(next, max_depth - 1, -2000000, 2000000);
         if (score > best_score) { best_score = score; best_move = m; }
     }
     return best_move;
@@ -603,7 +604,7 @@ int main() {
         }
         std::cout << "Move (e.g. e2e4): ";
         if (!std::getline(std::cin, line) || trim(line) == "quit") break;
-        Move user_move{};
+        Move user_move{0, 0, NONE, 0};
         if (!parse_user_move(line, legal, user_move)) { std::cout << "Illegal!\n"; continue; }
         make_move(board, user_move);
         legal = generate_legal_moves(board);
