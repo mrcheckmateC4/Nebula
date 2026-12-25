@@ -31,6 +31,42 @@ struct Move {
     int score = 0;
 };
 
+struct TTEntry {
+    uint64_t key = 0;
+    int depth = 0;
+    int score = 0;
+    int flag = 0;
+    Move best_move{};
+};
+
+class TranspositionTable {
+    std::vector<TTEntry> entries;
+    size_t mask = 0;
+public:
+    explicit TranspositionTable(size_t mb = 16) { resize(mb); }
+    void resize(size_t mb) {
+        size_t bytes = mb * 1024 * 1024;
+        size_t count = bytes / sizeof(TTEntry);
+        if (count == 0) count = 1;
+        size_t power_of_two = 1;
+        while (power_of_two < count) power_of_two <<= 1;
+        entries.assign(power_of_two, TTEntry());
+        mask = power_of_two - 1;
+    }
+    TTEntry* probe(uint64_t key) {
+        TTEntry* e = &entries[key & mask];
+        return (e->key == key) ? e : nullptr;
+    }
+    void store(uint64_t key, int depth, int score, int flag, const Move& mv) {
+        TTEntry* e = &entries[key & mask];
+        if (e->key != key || depth >= e->depth) {
+            e->key = key; e->depth = depth; e->score = score; e->flag = flag; e->best_move = mv;
+        }
+    }
+};
+
+static TranspositionTable TT(16);
+
 namespace {
 
 const char* piece_glyph(Color c, PieceType t) {
@@ -94,13 +130,9 @@ PieceType char_to_promo(char ch) {
 
 std::string trim(const std::string& s) {
     size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
-        ++start;
-    }
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
     size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
-        --end;
-    }
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
     return s.substr(start, end - start);
 }
 
@@ -114,10 +146,7 @@ std::string sq_to_str(int sq) {
 
 int count_set_bits(Bitboard b) {
     int count = 0;
-    while (b) {
-        b &= (b - 1);
-        ++count;
-    }
+    while (b) { b &= (b - 1); ++count; }
     return count;
 }
 
@@ -137,15 +166,9 @@ struct Board {
     void reset() {
         for (int c = 0; c < 2; ++c) {
             occupancy[c] = 0;
-            for (int t = 0; t < 6; ++t) {
-                pieces[c][t] = 0;
-            }
+            for (int t = 0; t < 6; ++t) pieces[c][t] = 0;
         }
-        side = WHITE;
-        en_passant = -1;
-        fullmove = 1;
-        castling = 0;
-        halfmove_clock = 0;
+        side = WHITE; en_passant = -1; fullmove = 1; castling = 0; halfmove_clock = 0;
     }
 
     Bitboard get_all() const { return occupancy[WHITE] | occupancy[BLACK]; }
@@ -193,10 +216,8 @@ struct Board {
             en_passant = (ep_part[1] - '1') * 8 + (ep_part[0] - 'a');
         }
         for (char c : castling_part) {
-            if (c == 'K') castling |= 1;
-            else if (c == 'Q') castling |= 2;
-            else if (c == 'k') castling |= 4;
-            else if (c == 'q') castling |= 8;
+            if (c == 'K') castling |= 1; else if (c == 'Q') castling |= 2;
+            else if (c == 'k') castling |= 4; else if (c == 'q') castling |= 8;
         }
         try { halfmove_clock = std::stoi(half_part); fullmove = std::stoi(full_part); } catch (...) {}
     }
@@ -232,40 +253,6 @@ struct Board {
     }
 };
 
-struct TTEntry {
-    uint64_t key = 0;
-    int depth = 0;
-    int score = 0;
-    int flag = 0;
-    Move best_move{};
-};
-
-class TranspositionTable {
-    std::vector<TTEntry> entries;
-    size_t mask = 0;
-public:
-    explicit TranspositionTable(size_t mb = 16) { resize(mb); }
-    void resize(size_t mb) {
-        size_t bytes = mb * 1024 * 1024;
-        size_t count = bytes / sizeof(TTEntry);
-        if (count == 0) count = 1;
-        size_t power_of_two = 1;
-        while (power_of_two < count) power_of_two <<= 1;
-        entries.assign(power_of_two, TTEntry());
-        mask = power_of_two - 1;
-    }
-    TTEntry* probe(uint64_t key) {
-        TTEntry* e = &entries[key & mask];
-        return (e->key == key) ? e : nullptr;
-    }
-    void store(uint64_t key, int depth, int score, int flag, const Move& mv) {
-        TTEntry* e = &entries[key & mask];
-        if (e->key != key || depth >= e->depth) {
-            e->key = key; e->depth = depth; e->score = score; e->flag = flag; e->best_move = mv;
-        }
-    }
-};
-
 static uint64_t zobrist_pieces[2][6][64];
 static uint64_t zobrist_side;
 static uint64_t zobrist_castling[16];
@@ -277,8 +264,7 @@ void init_zobrist() {
     std::mt19937_64 rng(0xC0FFEEULL);
     for (int c = 0; c < 2; ++c)
         for (int t = 0; t < 6; ++t)
-            for (int sq = 0; sq < 64; ++sq)
-                zobrist_pieces[c][t][sq] = rng();
+            for (int sq = 0; sq < 64; ++sq) zobrist_pieces[c][t][sq] = rng();
     zobrist_side = rng();
     for (int i = 0; i < 16; ++i) zobrist_castling[i] = rng();
     for (int i = 0; i < 64; ++i) zobrist_ep[i] = rng();
@@ -365,13 +351,9 @@ void generate_pseudo_moves(const Board& b, std::vector<Move>& moves) {
     Bitboard all = b.get_all();
     auto add_pawn = [&](int from, int to, bool promo) {
         if (promo) {
-            moves.push_back({from, to, QUEEN});
-            moves.push_back({from, to, ROOK});
-            moves.push_back({from, to, BISHOP});
-            moves.push_back({from, to, KNIGHT});
-        } else {
-            moves.push_back({from, to, NONE});
-        }
+            moves.push_back({from, to, QUEEN}); moves.push_back({from, to, ROOK});
+            moves.push_back({from, to, BISHOP}); moves.push_back({from, to, KNIGHT});
+        } else { moves.push_back({from, to, NONE}); }
     };
     int dir = (us == WHITE) ? 1 : -1;
     int start = (us == WHITE) ? 1 : 6;
@@ -414,9 +396,7 @@ void generate_pseudo_moves(const Board& b, std::vector<Move>& moves) {
     static const int ortho[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
     static const int diag[4][2] = {{1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
     static const int king_dirs[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {1, 1}, {1, -1}, {-1, 1}, {-1, -1}};
-    gen_rays(BISHOP, diag, 4);
-    gen_rays(ROOK, ortho, 4);
-    gen_rays(QUEEN, king_dirs, 8);
+    gen_rays(BISHOP, diag, 4); gen_rays(ROOK, ortho, 4); gen_rays(QUEEN, king_dirs, 8);
     for (int sq = 0; sq < 64; ++sq) {
         if (!(b.pieces[us][KING] & (1ULL << sq))) continue;
         for (const auto& d : king_dirs) {
@@ -434,14 +414,13 @@ void generate_pseudo_moves(const Board& b, std::vector<Move>& moves) {
 }
 
 void make_move(Board& b, const Move& m) {
-    Color us = b.side;
-    Color them = (us == WHITE) ? BLACK : WHITE;
+    Color us = b.side, them = (us == WHITE) ? BLACK : WHITE;
     Color dummy_c = WHITE;
     PieceType moved_type = b.piece_at(m.from, dummy_c);
     Color cap_c = WHITE;
     PieceType cap_t = b.piece_at(m.to, cap_c);
-    if (moved_type == PAWN || cap_t != NONE) b.halfmove_clock = 0;
-    else b.halfmove_clock++;
+    if (moved_type == NONE) return;
+    if (moved_type == PAWN || cap_t != NONE) b.halfmove_clock = 0; else b.halfmove_clock++;
     if (moved_type == PAWN && m.to == b.en_passant) {
         int cap_sq = (us == WHITE) ? (m.to - 8) : (m.to + 8);
         b.pieces[them][PAWN] &= ~(1ULL << cap_sq);
@@ -486,7 +465,8 @@ void make_move(Board& b, const Move& m) {
             if (m.from == 63) b.castling &= ~4;
         }
     }
-    b.en_passant = (moved_type == PAWN && std::abs(m.to - m.from) == 16) ? (m.from + m.to) / 2 : -1;
+    int diff = m.to - m.from;
+    b.en_passant = (moved_type == PAWN && (diff == 16 || diff == -16)) ? (m.from + m.to) / 2 : -1;
     if (us == BLACK) ++b.fullmove;
     b.side = them;
 }
@@ -502,26 +482,29 @@ std::vector<Move> generate_legal_moves(const Board& b) {
     return legal;
 }
 
-bool is_tablebase_draw(const Board& b) {
-    for (int c = 0; c < 2; ++c)
-        for (int t = 0; t < 5; ++t)
-            if (b.pieces[c][t]) return false;
-    return true;
-}
-
 int evaluate(const Board& b) {
-    if (is_tablebase_draw(b)) return 0;
-    static const int val[6] = {100, 320, 330, 500, 900, 20000};
+    static const int pst[6][64] = {
+        {0,0,0,0,0,0,0,0, 5,5,5,5,5,5,5,5, 1,1,2,3,3,2,1,1, 0,0,0,2,2,0,0,0, 0,0,0,2,2,0,0,0, 1,0,0,0,0,0,0,1, 5,5,5,-5,-5,5,5,5, 0,0,0,0,0,0,0,0},
+        {-5,-4,-3,-3,-3,-3,-4,-5, -4,-2,0,0,0,0,-2,-4, -3,0,1,1,1,1,0,-3, -3,0,1,2,2,1,0,-3, -3,0,1,2,2,1,0,-3, -3,0,1,1,1,1,0,-3, -4,-2,0,0,0,0,-2,-4, -5,-4,-3,-3,-3,-3,-4,-5},
+        {-2,-1,-1,-1,-1,-1,-1,-2, -1,0,0,0,0,0,0,-1, -1,0,0,1,1,0,0,-1, -1,0,1,1,1,1,0,-1, -1,0,1,1,1,1,0,-1, -1,0,0,1,1,0,0,-1, -1,0,0,0,0,0,0,-1, -2,-1,-1,-1,-1,-1,-1,-2},
+        {0,0,0,0,0,0,0,0, 1,2,2,2,2,2,2,1, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 0,0,0,0,0,0,0,0, 1,2,2,2,2,2,2,1, 0,0,0,0,0,0,0,0},
+        {-2,-1,-1,0,0,-1,-1,-2, -1,0,0,0,0,0,0,-1, -1,0,1,1,1,1,0,-1, 0,0,1,1,1,1,0,0, 0,0,1,1,1,1,0,0, -1,0,1,1,1,1,0,-1, -1,0,0,0,0,0,0,-1, -2,-1,-1,0,0,-1,-1,-2},
+        {2,3,1,0,0,1,3,2, 2,2,0,0,0,0,2,2, -1,-2,-2,-2,-2,-2,-2,-1, -2,-3,-3,-4,-4,-3,-3,-2, -3,-4,-4,-5,-5,-4,-4,-3, -3,-4,-4,-5,-5,-4,-4,-3, -3,-4,-4,-5,-5,-4,-4,-3, -3,-4,-4,-5,-5,-4,-4,-3}
+    };
     int score = 0;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
-            score += (c == WHITE ? 1 : -1) * count_set_bits(b.pieces[c][t]) * val[t];
+            Bitboard bb = b.pieces[c][t];
+            while (bb) {
+                int sq = __builtin_ctzll(bb);
+                int val = (t == 0 ? 100 : (t == 1 ? 320 : (t == 2 ? 330 : (t == 3 ? 500 : (t == 4 ? 900 : 20000)))));
+                score += (c == WHITE ? 1 : -1) * (val + pst[t][c == WHITE ? sq : (63 - sq)]);
+                bb &= (bb - 1);
+            }
         }
     }
     return (b.side == WHITE) ? score : -score;
 }
-
-TranspositionTable TT(16);
 
 int quiescence(Board& b, int alpha, int beta) {
     int stand_pat = evaluate(b);
