@@ -496,16 +496,16 @@ std::vector<Move> generate_legal_moves(const Board& b) {
 int evaluate(const Board& b) {
     static const int val[6] = {100, 320, 330, 500, 900, 20000};
     int score = 0;
+    int total_pieces = 0;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
             Bitboard bb = b.pieces[c][t];
-            while (bb) {
-                int s = (c == WHITE ? 1 : -1) * val[t];
-                score += s;
-                bb &= (bb - 1);
-            }
+            int count = count_set_bits(bb);
+            score += (c == WHITE ? 1 : -1) * count * val[t];
+            total_pieces += count;
         }
     }
+    if (total_pieces <= 4 && std::abs(score) < 500) return 0;
     return (b.side == WHITE) ? score : -score;
 }
 
