@@ -16,12 +16,14 @@ struct Move {
 struct Board {
     uint64_t pieces[2][6] = {};
     Color side = WHITE;
+    bool castling[2][2] = {{true, true}, {true, true}};
 
     void print() const;
     PieceType piece_at(int sq, Color& out_color) const;
 };
 
 PieceType Board::piece_at(int sq, Color& out_color) const {
+    if (sq < 0 || sq > 63) return NONE;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
             if (pieces[c][t] & (1ULL << sq)) {
@@ -55,7 +57,11 @@ void Board::print() const {
         for (int f = 0; f < 8; ++f) {
             Color c = WHITE;
             PieceType t = piece_at(r * 8 + f, c);
-            std::cout << (t == NONE ? "· " : std::string(piece_glyph(c, t)) + " ");
+            if (t == NONE) {
+                std::cout << "· ";
+            } else {
+                std::cout << piece_glyph(c, t) << " ";
+            }
         }
         std::cout << "\n";
     }
@@ -77,19 +83,34 @@ PieceType char_to_piece_type(char ch) {
     }
 }
 
-PieceType char_to_promo(char ch) {
-    switch (std::tolower(static_cast<unsigned char>(ch))) {
-        case 'n': return KNIGHT; case 'b': return BISHOP; case 'r': return ROOK; case 'q': return QUEEN;
-        default: return NONE;
-    }
-}
-
 bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& legal, Move& out_move) {
     std::string s = trim(raw);
     while (!s.empty() && (s.back() == '+' || s.back() == '#' || s.back() == '!' || s.back() == '?')) {
         s.pop_back();
     }
     if (s.empty()) return false;
+    if (s == "O-O" || s == "0-0") {
+        int from = (b.side == WHITE) ? 4 : 60;
+        int to = (b.side == WHITE) ? 6 : 62;
+        for (const auto& m : legal) {
+            if (m.from == from && m.to == to) {
+                out_move = m;
+                return true;
+            }
+        }
+        return false;
+    }
+    if (s == "O-O-O" || s == "0-0-0") {
+        int from = (b.side == WHITE) ? 4 : 60;
+        int to = (b.side == WHITE) ? 2 : 58;
+        for (const auto& m : legal) {
+            if (m.from == from && m.to == to) {
+                out_move = m;
+                return true;
+            }
+        }
+        return false;
+    }
     size_t i = 0;
     PieceType pt = PAWN;
     if (i < s.size() && (s[i] == 'K' || s[i] == 'Q' || s[i] == 'R' || s[i] == 'B' || s[i] == 'N')) {
@@ -128,16 +149,54 @@ void make_move(Board& b, const Move& m) {
     if (moved == NONE) return;
     b.pieces[c][moved] &= ~(1ULL << m.from);
     b.pieces[c][moved] |= (1ULL << m.to);
+    if (moved == KING && (m.to == m.from + 2 || m.to == m.from - 2)) {
+        int rook_from = (m.to > m.from) ? (m.from + 3) : (m.from - 4);
+        int rook_to = (m.to > m.from) ? (m.from + 1) : (m.from - 1);
+        Color rc = c;
+        PieceType rt = b.piece_at(rook_from, rc);
+        if (rt != NONE) {
+            b.pieces[rc][rt] &= ~(1ULL << rook_from);
+            b.pieces[rc][rt] |= (1ULL << rook_to);
+        }
+    }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
 }
 
 std::vector<Move> generate_legal_moves(const Board& b) {
     std::vector<Move> moves;
+    uint64_t all = 0;
+    for (int x = 0; x < 2; ++x)
+        for (int y = 0; y < 6; ++y)
+            all |= b.pieces[x][y];
     for (int i = 0; i < 64; ++i) {
-        Color c;
+        Color c = WHITE;
         if (b.piece_at(i, c) != NONE && c == b.side) {
             for (int j = 0; j < 64; ++j) {
                 if (i != j) moves.push_back({i, j, NONE});
+            }
+        }
+    }
+    int king_sq = (b.side == WHITE) ? 4 : 60;
+    Color kc = WHITE;
+    if (b.piece_at(king_sq, kc) == KING && kc == b.side) {
+        if (b.castling[b.side][0]) {
+            int rook_sq = (b.side == WHITE) ? 7 : 63;
+            Color rc = WHITE;
+            if (b.piece_at(rook_sq, rc) == ROOK && rc == b.side) {
+                uint64_t path = (1ULL << (king_sq + 1)) | (1ULL << (king_sq + 2));
+                if ((all & path) == 0) {
+                    moves.push_back({king_sq, king_sq + 2, NONE});
+                }
+            }
+        }
+        if (b.castling[b.side][1]) {
+            int rook_sq = (b.side == WHITE) ? 0 : 56;
+            Color rc = WHITE;
+            if (b.piece_at(rook_sq, rc) == ROOK && rc == b.side) {
+                uint64_t path = (1ULL << (king_sq - 1)) | (1ULL << (king_sq - 2)) | (1ULL << (king_sq - 3));
+                if ((all & path) == 0) {
+                    moves.push_back({king_sq, king_sq - 2, NONE});
+                }
             }
         }
     }
