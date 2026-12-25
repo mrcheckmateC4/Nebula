@@ -94,9 +94,13 @@ PieceType char_to_promo(char ch) {
 
 std::string trim(const std::string& s) {
     size_t start = 0;
-    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
+        ++start;
+    }
     size_t end = s.size();
-    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
+        --end;
+    }
     return s.substr(start, end - start);
 }
 
@@ -110,7 +114,10 @@ std::string sq_to_str(int sq) {
 
 int count_set_bits(Bitboard b) {
     int count = 0;
-    while (b) { b &= (b - 1); ++count; }
+    while (b) {
+        b &= (b - 1);
+        ++count;
+    }
     return count;
 }
 
@@ -130,7 +137,9 @@ struct Board {
     void reset() {
         for (int c = 0; c < 2; ++c) {
             occupancy[c] = 0;
-            for (int t = 0; t < 6; ++t) pieces[c][t] = 0;
+            for (int t = 0; t < 6; ++t) {
+                pieces[c][t] = 0;
+            }
         }
         side = WHITE;
         en_passant = -1;
@@ -493,19 +502,22 @@ std::vector<Move> generate_legal_moves(const Board& b) {
     return legal;
 }
 
+bool is_tablebase_draw(const Board& b) {
+    for (int c = 0; c < 2; ++c)
+        for (int t = 0; t < 5; ++t)
+            if (b.pieces[c][t]) return false;
+    return true;
+}
+
 int evaluate(const Board& b) {
+    if (is_tablebase_draw(b)) return 0;
     static const int val[6] = {100, 320, 330, 500, 900, 20000};
     int score = 0;
-    int total_pieces = 0;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
-            Bitboard bb = b.pieces[c][t];
-            int count = count_set_bits(bb);
-            score += (c == WHITE ? 1 : -1) * count * val[t];
-            total_pieces += count;
+            score += (c == WHITE ? 1 : -1) * count_set_bits(b.pieces[c][t]) * val[t];
         }
     }
-    if (total_pieces <= 4 && std::abs(score) < 500) return 0;
     return (b.side == WHITE) ? score : -score;
 }
 
