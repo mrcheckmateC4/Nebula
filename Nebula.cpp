@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
+#include <random>
 
 enum Color { WHITE, BLACK };
 enum PieceType { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE };
@@ -19,10 +20,39 @@ struct Board {
     Color side = WHITE;
     bool castling[2][2] = {{true, true}, {true, true}};
     int en_passant_sq = -1;
+    uint64_t zobrist_key = 0;
 
     void print() const;
     PieceType piece_at(int sq, Color& out_color) const;
 };
+
+uint64_t zobrist_table[2][6][64];
+
+void init_zobrist() {
+    std::mt19937_64 rng(1337);
+    for (int c = 0; c < 2; ++c) {
+        for (int t = 0; t < 6; ++t) {
+            for (int i = 0; i < 64; ++i) {
+                zobrist_table[c][t][i] = rng();
+            }
+        }
+    }
+}
+
+uint64_t compute_hash(const Board& b) {
+    uint64_t h = 0;
+    for (int c = 0; c < 2; ++c) {
+        for (int t = 0; t < 6; ++t) {
+            uint64_t p = b.pieces[c][t];
+            while (p) {
+                int sq = __builtin_ctzll(p);
+                h ^= zobrist_table[c][t][sq];
+                p &= (p - 1);
+            }
+        }
+    }
+    return h;
+}
 
 PieceType Board::piece_at(int sq, Color& out_color) const {
     if (sq < 0 || sq > 63) return NONE;
@@ -186,7 +216,9 @@ void make_move(Board& b, const Move& m) {
     }
     if (moved == PAWN && m.to == old_ep) {
         int captured_sq = m.to + (c == WHITE ? -8 : 8);
-        b.pieces[c == WHITE ? BLACK : WHITE][PAWN] &= ~(1ULL << captured_sq);
+        if (captured_sq >= 0 && captured_sq < 64) {
+            b.pieces[c == WHITE ? BLACK : WHITE][PAWN] &= ~(1ULL << captured_sq);
+        }
     }
     b.pieces[c][moved] &= ~(1ULL << m.from);
     b.pieces[c][moved] |= (1ULL << m.to);
@@ -200,6 +232,7 @@ void make_move(Board& b, const Move& m) {
         b.pieces[c][ROOK] |= (1ULL << rook_to);
     }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
+    b.zobrist_key = compute_hash(b);
 }
 
 std::vector<Move> generate_legal_moves(const Board& b) {
@@ -226,6 +259,7 @@ std::string move_to_uci(const Move& m) {
 }
 
 int main() {
+    init_zobrist();
     Board board;
     board.pieces[WHITE][PAWN] = 0xFF00;
     board.pieces[BLACK][PAWN] = 0xFF000000000000ULL;
@@ -233,6 +267,7 @@ int main() {
     board.pieces[BLACK][ROOK] = 0x8100000000000000ULL;
     board.pieces[WHITE][KING] = 0x10;
     board.pieces[BLACK][KING] = 0x1000000000000000ULL;
+    board.zobrist_key = compute_hash(board);
     std::string line;
     while (std::getline(std::cin, line)) {
         if (trim(line) == "quit") break;
@@ -257,7 +292,7 @@ int main() {
                     best_move = m;
                 }
             }
-            std::cout << "Nebula: " << move_to_uci(best_move) << "\n";
+            std::cout << "Nebula: " << move_to_uci(best_move) << " (Hash: " << board.zobrist_key << ")\n";
             make_move(board, best_move);
         }
     }
