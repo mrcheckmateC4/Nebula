@@ -5,7 +5,6 @@
 #include <cctype>
 #include <cstdint>
 #include <random>
-#include <cmath>
 
 enum Color { WHITE, BLACK };
 enum PieceType { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE };
@@ -161,12 +160,27 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
         s.pop_back();
     }
     if (s.empty()) return false;
+    if (s == "O-O" || s == "O-O-O") {
+        Color c = b.side;
+        uint64_t kings = b.pieces[c][KING];
+        if (kings == 0) return false;
+        int from = __builtin_ctzll(kings);
+        int to = (s == "O-O") ? from + 2 : from - 2;
+        for (const auto& m : legal) {
+            if (m.from == from && m.to == to) {
+                out_move = m;
+                return true;
+            }
+        }
+        return false;
+    }
     size_t i = 0;
     PieceType pt = PAWN;
     if (i < s.size() && (s[i] == 'K' || s[i] == 'Q' || s[i] == 'R' || s[i] == 'B' || s[i] == 'N')) {
         pt = char_to_piece_type(s[i]);
         ++i;
     }
+    if (i < s.size() && s[i] == 'x') ++i;
     if (i + 1 >= s.size()) return false;
     int file = s[i] - 'a';
     int rank = s[i + 1] - '1';
@@ -200,8 +214,8 @@ bool parse_user_move(const std::string& s, const std::vector<Move>& legal, Move&
 
 void make_move(Board& b, const Move& m) {
     Color c = b.side;
-    Color dummy = WHITE;
-    PieceType moved = b.piece_at(m.from, dummy);
+    Color moved_color = WHITE;
+    PieceType moved = b.piece_at(m.from, moved_color);
     if (moved == NONE) return;
     Color at_c = WHITE;
     PieceType at_t = b.piece_at(m.to, at_c);
@@ -271,7 +285,7 @@ int main() {
                     best_move = m;
                 }
             }
-            std::cout << "Nebula: " << move_to_uci(best_move) << " (Hash: " << board.zobrist_key << ")\n";
+            std::cout << "Nebula: " << move_to_uci(best_move) << " (Eval: " << best_score << ")\n";
             make_move(board, best_move);
         }
     }
