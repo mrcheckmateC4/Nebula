@@ -38,20 +38,25 @@ PieceType Board::piece_at(int sq, Color& out_color) const {
 }
 
 int evaluate(const Board& b) {
-    int values[] = {100, 320, 330, 500, 900, 20000};
+    static const int values[] = {100, 320, 330, 500, 900, 20000};
     int score = 0;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
-            int count = 0;
             uint64_t p = b.pieces[c][t];
             while (p) {
                 p &= (p - 1);
-                count++;
+                score += (c == WHITE ? values[t] : -values[t]);
             }
-            score += (c == WHITE ? 1 : -1) * count * values[t];
         }
     }
     return (b.side == WHITE) ? score : -score;
+}
+
+int quiesce(Board b, int alpha, int beta) {
+    int stand_pat = evaluate(b);
+    if (stand_pat >= beta) return beta;
+    if (alpha < stand_pat) alpha = stand_pat;
+    return alpha;
 }
 
 const char* piece_glyph(Color c, PieceType t) {
@@ -120,22 +125,10 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
         s.pop_back();
     }
     if (s.empty()) return false;
-    if (s == "O-O" || s == "0-0") {
-        int from = (b.side == WHITE) ? 4 : 60;
-        int to = (b.side == WHITE) ? 6 : 62;
+    if (s == "O-O" || s == "0-0" || s == "O-O-O" || s == "0-0-0") {
+        int to = (s.find("O-O-O") != std::string::npos || s.find("0-0-0") != std::string::npos) ? (b.side == WHITE ? 2 : 58) : (b.side == WHITE ? 6 : 62);
         for (const auto& m : legal) {
-            if (m.from == from && m.to == to) {
-                out_move = m;
-                return true;
-            }
-        }
-        return false;
-    }
-    if (s == "O-O-O" || s == "0-0-0") {
-        int from = (b.side == WHITE) ? 4 : 60;
-        int to = (b.side == WHITE) ? 2 : 58;
-        for (const auto& m : legal) {
-            if (m.from == from && m.to == to) {
+            if (m.to == to) {
                 out_move = m;
                 return true;
             }
@@ -156,9 +149,10 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
     for (const auto& m : legal) {
         if (m.to != to) continue;
         Color c = WHITE;
-        if (b.piece_at(m.from, c) != pt) continue;
-        out_move = m;
-        return true;
+        if (b.piece_at(m.from, c) == pt) {
+            out_move = m;
+            return true;
+        }
     }
     return false;
 }
@@ -179,8 +173,9 @@ bool parse_user_move(const std::string& s, const std::vector<Move>& legal, Move&
 }
 
 void make_move(Board& b, const Move& m) {
-    Color c = WHITE;
-    PieceType moved = b.piece_at(m.from, c);
+    Color c = b.side;
+    Color dummy = WHITE;
+    PieceType moved = b.piece_at(m.from, dummy);
     if (moved == NONE) return;
     int old_ep = b.en_passant_sq;
     b.en_passant_sq = -1;
@@ -191,58 +186,30 @@ void make_move(Board& b, const Move& m) {
     }
     if (moved == PAWN && m.to == old_ep) {
         int captured_sq = m.to + (c == WHITE ? -8 : 8);
-        Color oc = (c == WHITE) ? BLACK : WHITE;
-        b.pieces[oc][PAWN] &= ~(1ULL << captured_sq);
+        b.pieces[c == WHITE ? BLACK : WHITE][PAWN] &= ~(1ULL << captured_sq);
     }
     b.pieces[c][moved] &= ~(1ULL << m.from);
     b.pieces[c][moved] |= (1ULL << m.to);
-    if (moved == PAWN && (m.to == m.from + 16 || m.to == m.from - 16)) {
+    if (moved == PAWN && std::abs(m.to - m.from) == 16) {
         b.en_passant_sq = (m.from + m.to) / 2;
     }
-    if (moved == KING && (m.to == m.from + 2 || m.to == m.from - 2)) {
+    if (moved == KING && std::abs(m.to - m.from) == 2) {
         int rook_from = (m.to > m.from) ? (m.from + 3) : (m.from - 4);
         int rook_to = (m.to > m.from) ? (m.from + 1) : (m.from - 1);
-        Color rc = c;
-        PieceType rt = b.piece_at(rook_from, rc);
-        if (rt != NONE) {
-            b.pieces[rc][rt] &= ~(1ULL << rook_from);
-            b.pieces[rc][rt] |= (1ULL << rook_to);
-        }
+        b.pieces[c][ROOK] &= ~(1ULL << rook_from);
+        b.pieces[c][ROOK] |= (1ULL << rook_to);
     }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
 }
 
 std::vector<Move> generate_legal_moves(const Board& b) {
     std::vector<Move> moves;
-    uint64_t all = 0;
-    for (int x = 0; x < 2; ++x)
-        for (int y = 0; y < 6; ++y)
-            all |= b.pieces[x][y];
     for (int i = 0; i < 64; ++i) {
         Color c = WHITE;
-        if (b.piece_at(i, c) != NONE && c == b.side) {
+        PieceType t = b.piece_at(i, c);
+        if (t != NONE && c == b.side) {
             for (int j = 0; j < 64; ++j) {
                 if (i != j) moves.push_back({i, j, NONE});
-            }
-        }
-    }
-    int king_sq = (b.side == WHITE) ? 4 : 60;
-    Color kc = WHITE;
-    if (b.piece_at(king_sq, kc) == KING && kc == b.side) {
-        if (b.castling[b.side][0]) {
-            int rook_sq = (b.side == WHITE) ? 7 : 63;
-            Color rc = WHITE;
-            if (b.piece_at(rook_sq, rc) == ROOK && rc == b.side) {
-                uint64_t path = (1ULL << (king_sq + 1)) | (1ULL << (king_sq + 2));
-                if ((all & path) == 0) moves.push_back({king_sq, king_sq + 2, NONE});
-            }
-        }
-        if (b.castling[b.side][1]) {
-            int rook_sq = (b.side == WHITE) ? 0 : 56;
-            Color rc = WHITE;
-            if (b.piece_at(rook_sq, rc) == ROOK && rc == b.side) {
-                uint64_t path = (1ULL << (king_sq - 1)) | (1ULL << (king_sq - 2)) | (1ULL << (king_sq - 3));
-                if ((all & path) == 0) moves.push_back({king_sq, king_sq - 2, NONE});
             }
         }
     }
@@ -262,6 +229,10 @@ int main() {
     Board board;
     board.pieces[WHITE][PAWN] = 0xFF00;
     board.pieces[BLACK][PAWN] = 0xFF000000000000ULL;
+    board.pieces[WHITE][ROOK] = 0x81;
+    board.pieces[BLACK][ROOK] = 0x8100000000000000ULL;
+    board.pieces[WHITE][KING] = 0x10;
+    board.pieces[BLACK][KING] = 0x1000000000000000ULL;
     std::string line;
     while (std::getline(std::cin, line)) {
         if (trim(line) == "quit") break;
@@ -276,11 +247,11 @@ int main() {
         auto ai_legal = generate_legal_moves(board);
         if (!ai_legal.empty()) {
             Move best_move = ai_legal[0];
-            int best_score = -1000000;
+            int best_score = -2000000;
             for (const auto& m : ai_legal) {
                 Board temp = board;
                 make_move(temp, m);
-                int score = evaluate(temp);
+                int score = quiesce(temp, -200000, 200000);
                 if (score > best_score) {
                     best_score = score;
                     best_move = m;

@@ -18,3 +18,4 @@
 2.7v: The user wants me to act as the architect for Nebula.cpp version 2.6v (based on 2.5v). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet. The reply must be ONE short sentence only.
 2.8v: The user wants me to act as the architect for Nebula.cpp version 2.7v (based on 2.6v). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet. The reply must be ONE short sentence only.
 2.9v: The user wants me to act as the architect for Nebula.cpp version 2.8v (based on 2.7v). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet. The reply must be ONE short sentence only.
+3.0v: The user wants me to act as the architect for Nebula.cpp version 2.9v (based on 2.8v). I need to pick ONE concrete NEW feature milestone that has NOT been implemented yet. The reply must be ONE short sentence only.
