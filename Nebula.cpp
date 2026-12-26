@@ -37,6 +37,23 @@ PieceType Board::piece_at(int sq, Color& out_color) const {
     return NONE;
 }
 
+int evaluate(const Board& b) {
+    int values[] = {100, 320, 330, 500, 900, 20000};
+    int score = 0;
+    for (int c = 0; c < 2; ++c) {
+        for (int t = 0; t < 6; ++t) {
+            int count = 0;
+            uint64_t p = b.pieces[c][t];
+            while (p) {
+                p &= (p - 1);
+                count++;
+            }
+            score += (c == WHITE ? 1 : -1) * count * values[t];
+        }
+    }
+    return (b.side == WHITE) ? score : -score;
+}
+
 const char* piece_glyph(Color c, PieceType t) {
     if (c == WHITE) {
         switch (t) {
@@ -132,8 +149,10 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
         ++i;
     }
     if (i + 1 >= s.size()) return false;
-    int to = (s[i + 1] - '1') * 8 + (s[i] - 'a');
-    if (to < 0 || to > 63) return false;
+    int file = s[i] - 'a';
+    int rank = s[i + 1] - '1';
+    if (file < 0 || file > 7 || rank < 0 || rank > 7) return false;
+    int to = rank * 8 + file;
     for (const auto& m : legal) {
         if (m.to != to) continue;
         Color c = WHITE;
@@ -148,7 +167,8 @@ bool parse_user_move(const std::string& s, const std::vector<Move>& legal, Move&
     if (s.size() < 4u) return false;
     int f1 = s[0] - 'a', r1 = s[1] - '1', f2 = s[2] - 'a', r2 = s[3] - '1';
     if (f1 < 0 || f1 > 7 || r1 < 0 || r1 > 7 || f2 < 0 || f2 > 7 || r2 < 0 || r2 > 7) return false;
-    int from = r1 * 8 + f1, to = r2 * 8 + f2;
+    int from = r1 * 8 + f1;
+    int to = r2 * 8 + f2;
     for (const auto& m : legal) {
         if (m.from == from && m.to == to) {
             out_move = m;
@@ -255,9 +275,19 @@ int main() {
         board.print();
         auto ai_legal = generate_legal_moves(board);
         if (!ai_legal.empty()) {
-            Move ai = ai_legal[0];
-            std::cout << "Nebula: " << move_to_uci(ai) << "\n";
-            make_move(board, ai);
+            Move best_move = ai_legal[0];
+            int best_score = -1000000;
+            for (const auto& m : ai_legal) {
+                Board temp = board;
+                make_move(temp, m);
+                int score = evaluate(temp);
+                if (score > best_score) {
+                    best_score = score;
+                    best_move = m;
+                }
+            }
+            std::cout << "Nebula: " << move_to_uci(best_move) << "\n";
+            make_move(board, best_move);
         }
     }
     return 0;
