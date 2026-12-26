@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <random>
+#include <cmath>
 
 enum Color { WHITE, BLACK };
 enum PieceType { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE };
@@ -18,7 +19,6 @@ struct Move {
 struct Board {
     uint64_t pieces[2][6] = {};
     Color side = WHITE;
-    bool castling[2][2] = {{true, true}, {true, true}};
     int en_passant_sq = -1;
     uint64_t zobrist_key = 0;
 
@@ -67,15 +67,21 @@ PieceType Board::piece_at(int sq, Color& out_color) const {
     return NONE;
 }
 
-int evaluate(const Board& b) {
+int get_piece_value(PieceType t) {
     static const int values[] = {100, 320, 330, 500, 900, 20000};
+    if (t < 0 || t >= 6) return 0;
+    return values[t];
+}
+
+int evaluate(const Board& b) {
     int score = 0;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
             uint64_t p = b.pieces[c][t];
             while (p) {
                 p &= (p - 1);
-                score += (c == WHITE ? values[t] : -values[t]);
+                int val = get_piece_value(static_cast<PieceType>(t));
+                score += (c == WHITE ? val : -val);
             }
         }
     }
@@ -155,16 +161,6 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
         s.pop_back();
     }
     if (s.empty()) return false;
-    if (s == "O-O" || s == "0-0" || s == "O-O-O" || s == "0-0-0") {
-        int to = (s.find("O-O-O") != std::string::npos || s.find("0-0-0") != std::string::npos) ? (b.side == WHITE ? 2 : 58) : (b.side == WHITE ? 6 : 62);
-        for (const auto& m : legal) {
-            if (m.to == to) {
-                out_move = m;
-                return true;
-            }
-        }
-        return false;
-    }
     size_t i = 0;
     PieceType pt = PAWN;
     if (i < s.size() && (s[i] == 'K' || s[i] == 'Q' || s[i] == 'R' || s[i] == 'B' || s[i] == 'N')) {
@@ -207,30 +203,13 @@ void make_move(Board& b, const Move& m) {
     Color dummy = WHITE;
     PieceType moved = b.piece_at(m.from, dummy);
     if (moved == NONE) return;
-    int old_ep = b.en_passant_sq;
-    b.en_passant_sq = -1;
     Color at_c = WHITE;
     PieceType at_t = b.piece_at(m.to, at_c);
     if (at_t != NONE && at_c != c) {
         b.pieces[at_c][at_t] &= ~(1ULL << m.to);
     }
-    if (moved == PAWN && m.to == old_ep) {
-        int captured_sq = m.to + (c == WHITE ? -8 : 8);
-        if (captured_sq >= 0 && captured_sq < 64) {
-            b.pieces[c == WHITE ? BLACK : WHITE][PAWN] &= ~(1ULL << captured_sq);
-        }
-    }
     b.pieces[c][moved] &= ~(1ULL << m.from);
     b.pieces[c][moved] |= (1ULL << m.to);
-    if (moved == PAWN && std::abs(m.to - m.from) == 16) {
-        b.en_passant_sq = (m.from + m.to) / 2;
-    }
-    if (moved == KING && std::abs(m.to - m.from) == 2) {
-        int rook_from = (m.to > m.from) ? (m.from + 3) : (m.from - 4);
-        int rook_to = (m.to > m.from) ? (m.from + 1) : (m.from - 1);
-        b.pieces[c][ROOK] &= ~(1ULL << rook_from);
-        b.pieces[c][ROOK] |= (1ULL << rook_to);
-    }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
     b.zobrist_key = compute_hash(b);
 }
@@ -251,10 +230,10 @@ std::vector<Move> generate_legal_moves(const Board& b) {
 
 std::string move_to_uci(const Move& m) {
     std::string s = "";
-    s += (char)('a' + (m.from % 8));
-    s += (char)('1' + (m.from / 8));
-    s += (char)('a' + (m.to % 8));
-    s += (char)('1' + (m.to / 8));
+    s += static_cast<char>('a' + (m.from % 8));
+    s += static_cast<char>('1' + (m.from / 8));
+    s += static_cast<char>('a' + (m.to % 8));
+    s += static_cast<char>('1' + (m.to / 8));
     return s;
 }
 
