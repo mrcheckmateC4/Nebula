@@ -216,14 +216,29 @@ void make_move(Board& b, const Move& m) {
     Color c = b.side;
     Color moved_color = WHITE;
     PieceType moved = b.piece_at(m.from, moved_color);
-    if (moved == NONE) return;
+    if (moved == NONE || moved_color != c) return;
     Color at_c = WHITE;
     PieceType at_t = b.piece_at(m.to, at_c);
     if (at_t != NONE && at_c != c) {
         b.pieces[at_c][at_t] &= ~(1ULL << m.to);
     }
+    if (moved == PAWN && m.to == b.en_passant_sq) {
+        int captured_sq = m.to + (c == WHITE ? -8 : 8);
+        Color cap_c = WHITE;
+        PieceType cap_t = b.piece_at(captured_sq, cap_c);
+        if (cap_t == PAWN && cap_c != c) {
+            b.pieces[cap_c][cap_t] &= ~(1ULL << captured_sq);
+        }
+    }
     b.pieces[c][moved] &= ~(1ULL << m.from);
     b.pieces[c][moved] |= (1ULL << m.to);
+    b.en_passant_sq = -1;
+    if (moved == PAWN) {
+        int from_rank = m.from / 8;
+        int to_rank = m.to / 8;
+        if (c == WHITE && from_rank == 1 && to_rank == 3) b.en_passant_sq = m.from + 8;
+        else if (c == BLACK && from_rank == 6 && to_rank == 4) b.en_passant_sq = m.from - 8;
+    }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
     b.zobrist_key = compute_hash(b);
 }
