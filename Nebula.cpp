@@ -22,6 +22,7 @@ struct Board {
     int en_passant_sq = -1;
     uint8_t castling_rights = 0xF;
     uint64_t zobrist_key = 0;
+    std::vector<std::string> history;
 
     void print() const;
     PieceType piece_at(int sq, Color& out_color) const;
@@ -41,6 +42,8 @@ inline int ctzll(uint64_t v) {
     return (v == 0) ? 0 : __builtin_ctzll(v);
 }
 #endif
+
+std::string move_to_uci(const Move& m);
 
 void init_zobrist() {
     std::mt19937_64 rng(1337);
@@ -156,6 +159,9 @@ void Board::print() const {
         std::cout << "\n";
     }
     std::cout << "  a b c d e f g h\n";
+    std::cout << "History: ";
+    for (const auto& m : history) std::cout << m << " ";
+    std::cout << "\n";
 }
 
 std::string trim(const std::string& s) {
@@ -235,11 +241,21 @@ bool parse_user_move(const std::string& s, const std::vector<Move>& legal, Move&
     return false;
 }
 
+std::string move_to_uci(const Move& m) {
+    std::string s = "";
+    s += static_cast<char>('a' + (m.from % 8));
+    s += static_cast<char>('1' + (m.from / 8));
+    s += static_cast<char>('a' + (m.to % 8));
+    s += static_cast<char>('1' + (m.to / 8));
+    return s;
+}
+
 void make_move(Board& b, const Move& m) {
     Color c = b.side;
     Color moved_color = WHITE;
     PieceType moved = b.piece_at(m.from, moved_color);
     if (moved == NONE || moved_color != c) return;
+    b.history.push_back(move_to_uci(m));
     Color at_c = WHITE;
     PieceType at_t = b.piece_at(m.to, at_c);
     if (at_t != NONE && at_c != c) {
@@ -304,15 +320,6 @@ std::vector<Move> generate_legal_moves(const Board& b) {
         }
     }
     return moves;
-}
-
-std::string move_to_uci(const Move& m) {
-    std::string s = "";
-    s += static_cast<char>('a' + (m.from % 8));
-    s += static_cast<char>('1' + (m.from / 8));
-    s += static_cast<char>('a' + (m.to % 8));
-    s += static_cast<char>('1' + (m.to / 8));
-    return s;
 }
 
 int main() {
