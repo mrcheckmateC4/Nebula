@@ -28,6 +28,19 @@ struct Board {
 
 uint64_t zobrist_table[2][6][64];
 
+#ifdef _MSC_VER
+#include <intrin.h>
+inline int ctzll(uint64_t v) {
+    unsigned long idx;
+    _BitScanForward64(&idx, v);
+    return static_cast<int>(idx);
+}
+#else
+inline int ctzll(uint64_t v) {
+    return __builtin_ctzll(v);
+}
+#endif
+
 void init_zobrist() {
     std::mt19937_64 rng(1337);
     for (int c = 0; c < 2; ++c) {
@@ -45,7 +58,7 @@ uint64_t compute_hash(const Board& b) {
         for (int t = 0; t < 6; ++t) {
             uint64_t p = b.pieces[c][t];
             while (p) {
-                int sq = __builtin_ctzll(p);
+                int sq = ctzll(p);
                 h ^= zobrist_table[c][t][sq];
                 p &= (p - 1);
             }
@@ -165,7 +178,7 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
         Color c = b.side;
         uint64_t kings = b.pieces[c][KING];
         if (kings == 0) return false;
-        int from = __builtin_ctzll(kings);
+        int from = ctzll(kings);
         int to = (s == "O-O") ? from + 2 : from - 2;
         for (const auto& m : legal) {
             if (m.from == from && m.to == to) {
@@ -291,6 +304,13 @@ std::string move_to_uci(const Move& m) {
     return s;
 }
 
+int get_move_priority(const Board& b, const Move& m) {
+    Color target_c = WHITE;
+    PieceType target_t = b.piece_at(m.to, target_c);
+    if (target_t != NONE && target_c != b.side) return get_piece_value(target_t);
+    return 0;
+}
+
 int main() {
     init_zobrist();
     Board board;
@@ -320,7 +340,7 @@ int main() {
             for (const auto& m : ai_legal) {
                 Board temp = board;
                 make_move(temp, m);
-                int score = quiesce(temp, -200000, 200000);
+                int score = quiesce(temp, -200000, 200000) + get_move_priority(board, m);
                 if (score > best_score) {
                     best_score = score;
                     best_move = m;
