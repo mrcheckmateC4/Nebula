@@ -34,8 +34,7 @@ std::unordered_map<uint64_t, int> transposition_table;
 #include <intrin.h>
 inline int ctzll(uint64_t v) {
     unsigned long idx;
-    _BitScanForward64(&idx, v);
-    return static_cast<int>(idx);
+    return _BitScanForward64(&idx, v) ? static_cast<int>(idx) : 0;
 }
 #else
 inline int ctzll(uint64_t v) {
@@ -101,9 +100,14 @@ int evaluate(const Board& b) {
             }
         }
     }
-    int final_score = (b.side == WHITE) ? score : -score;
-    transposition_table[b.zobrist_key] = final_score;
-    return final_score;
+    return (b.side == WHITE) ? score : -score;
+}
+
+int see(const Board& b, int to) {
+    Color target_c = WHITE;
+    PieceType target_t = b.piece_at(to, target_c);
+    if (target_t == NONE) return 0;
+    return get_piece_value(target_t);
 }
 
 int quiesce(Board b, int alpha, int beta) {
@@ -263,11 +267,13 @@ void make_move(Board& b, const Move& m) {
     if (moved == KING && (m.to == m.from + 2 || m.to == m.from - 2)) {
         int rook_from = (m.to == m.from + 2) ? m.from + 3 : m.from - 4;
         int rook_to = (m.to == m.from + 2) ? m.from + 1 : m.from - 1;
-        Color rc = WHITE;
-        PieceType rt = b.piece_at(rook_from, rc);
-        if (rt == ROOK && rc == c) {
-            b.pieces[c][ROOK] &= ~(1ULL << rook_from);
-            b.pieces[c][ROOK] |= (1ULL << rook_to);
+        if (rook_from >= 0 && rook_from <= 63) {
+            Color rc = WHITE;
+            PieceType rt = b.piece_at(rook_from, rc);
+            if (rt == ROOK && rc == c) {
+                b.pieces[c][ROOK] &= ~(1ULL << rook_from);
+                b.pieces[c][ROOK] |= (1ULL << rook_to);
+            }
         }
     }
     if (moved == KING) {
@@ -309,13 +315,6 @@ std::string move_to_uci(const Move& m) {
     return s;
 }
 
-int get_move_priority(const Board& b, const Move& m) {
-    Color target_c = WHITE;
-    PieceType target_t = b.piece_at(m.to, target_c);
-    if (target_t != NONE && target_c != b.side) return get_piece_value(target_t);
-    return 0;
-}
-
 int main() {
     init_zobrist();
     Board board;
@@ -345,7 +344,7 @@ int main() {
             for (const auto& m : ai_legal) {
                 Board temp = board;
                 make_move(temp, m);
-                int score = quiesce(temp, -200000, 200000) + get_move_priority(board, m);
+                int score = quiesce(temp, -200000, 200000) + see(board, m.to);
                 if (score > best_score) {
                     best_score = score;
                     best_move = m;
