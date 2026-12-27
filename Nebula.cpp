@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <random>
+#include <unordered_map>
 
 enum Color { WHITE, BLACK };
 enum PieceType { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE };
@@ -27,6 +28,7 @@ struct Board {
 };
 
 uint64_t zobrist_table[2][6][64];
+std::unordered_map<uint64_t, int> transposition_table;
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -37,7 +39,7 @@ inline int ctzll(uint64_t v) {
 }
 #else
 inline int ctzll(uint64_t v) {
-    return __builtin_ctzll(v);
+    return (v == 0) ? 0 : __builtin_ctzll(v);
 }
 #endif
 
@@ -87,6 +89,7 @@ int get_piece_value(PieceType t) {
 }
 
 int evaluate(const Board& b) {
+    if (transposition_table.count(b.zobrist_key)) return transposition_table.at(b.zobrist_key);
     int score = 0;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
@@ -98,7 +101,9 @@ int evaluate(const Board& b) {
             }
         }
     }
-    return (b.side == WHITE) ? score : -score;
+    int final_score = (b.side == WHITE) ? score : -score;
+    transposition_table[b.zobrist_key] = final_score;
+    return final_score;
 }
 
 int quiesce(Board b, int alpha, int beta) {
