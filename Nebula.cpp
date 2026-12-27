@@ -19,6 +19,7 @@ struct Board {
     uint64_t pieces[2][6] = {};
     Color side = WHITE;
     int en_passant_sq = -1;
+    uint8_t castling_rights = 0xF;
     uint64_t zobrist_key = 0;
 
     void print() const;
@@ -68,8 +69,8 @@ PieceType Board::piece_at(int sq, Color& out_color) const {
 
 int get_piece_value(PieceType t) {
     static const int values[] = {100, 320, 330, 500, 900, 20000};
-    if (t < 0 || t >= 6) return 0;
-    return values[t];
+    if (static_cast<int>(t) < 0 || static_cast<int>(t) >= 6) return 0;
+    return values[static_cast<int>(t)];
 }
 
 int evaluate(const Board& b) {
@@ -78,9 +79,9 @@ int evaluate(const Board& b) {
         for (int t = 0; t < 6; ++t) {
             uint64_t p = b.pieces[c][t];
             while (p) {
-                p &= (p - 1);
                 int val = get_piece_value(static_cast<PieceType>(t));
                 score += (c == WHITE ? val : -val);
+                p &= (p - 1);
             }
         }
     }
@@ -222,12 +223,14 @@ void make_move(Board& b, const Move& m) {
     if (at_t != NONE && at_c != c) {
         b.pieces[at_c][at_t] &= ~(1ULL << m.to);
     }
-    if (moved == PAWN && m.to == b.en_passant_sq) {
+    if (moved == PAWN && m.to == b.en_passant_sq && b.en_passant_sq != -1) {
         int captured_sq = m.to + (c == WHITE ? -8 : 8);
-        Color cap_c = WHITE;
-        PieceType cap_t = b.piece_at(captured_sq, cap_c);
-        if (cap_t == PAWN && cap_c != c) {
-            b.pieces[cap_c][cap_t] &= ~(1ULL << captured_sq);
+        if (captured_sq >= 0 && captured_sq <= 63) {
+            Color cap_c = WHITE;
+            PieceType cap_t = b.piece_at(captured_sq, cap_c);
+            if (cap_t == PAWN && cap_c != c) {
+                b.pieces[cap_c][cap_t] &= ~(1ULL << captured_sq);
+            }
         }
     }
     b.pieces[c][moved] &= ~(1ULL << m.from);
@@ -238,6 +241,28 @@ void make_move(Board& b, const Move& m) {
         int to_rank = m.to / 8;
         if (c == WHITE && from_rank == 1 && to_rank == 3) b.en_passant_sq = m.from + 8;
         else if (c == BLACK && from_rank == 6 && to_rank == 4) b.en_passant_sq = m.from - 8;
+    }
+    if (moved == KING && (m.to == m.from + 2 || m.to == m.from - 2)) {
+        int rook_from = (m.to == m.from + 2) ? m.from + 3 : m.from - 4;
+        int rook_to = (m.to == m.from + 2) ? m.from + 1 : m.from - 1;
+        Color rc = WHITE;
+        PieceType rt = b.piece_at(rook_from, rc);
+        if (rt == ROOK && rc == c) {
+            b.pieces[c][ROOK] &= ~(1ULL << rook_from);
+            b.pieces[c][ROOK] |= (1ULL << rook_to);
+        }
+    }
+    if (moved == KING) {
+        if (c == WHITE) b.castling_rights &= 0xC;
+        else b.castling_rights &= 0x3;
+    } else if (moved == ROOK) {
+        if (c == WHITE) {
+            if (m.from == 0) b.castling_rights &= 0xE;
+            else if (m.from == 7) b.castling_rights &= 0xD;
+        } else {
+            if (m.from == 56) b.castling_rights &= 0xB;
+            else if (m.from == 63) b.castling_rights &= 0x7;
+        }
     }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
     b.zobrist_key = compute_hash(b);
@@ -275,6 +300,7 @@ int main() {
     board.pieces[BLACK][ROOK] = 0x8100000000000000ULL;
     board.pieces[WHITE][KING] = 0x10;
     board.pieces[BLACK][KING] = 0x1000000000000000ULL;
+    board.castling_rights = 0xF;
     board.zobrist_key = compute_hash(board);
     std::string line;
     while (std::getline(std::cin, line)) {
