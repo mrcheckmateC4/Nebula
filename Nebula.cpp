@@ -220,7 +220,7 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
     for (const auto& m : legal) {
         if (m.to != to) continue;
         Color c = WHITE;
-        if (b.piece_at(m.from, c) == pt) {
+        if (b.piece_at(m.from, c) == pt && c == b.side) {
             out_move = m;
             return true;
         }
@@ -325,6 +325,21 @@ std::vector<Move> generate_legal_moves(const Board& b) {
     return moves;
 }
 
+bool is_check(const Board& b) {
+    Color opp = (b.side == WHITE) ? BLACK : WHITE;
+    uint64_t king_sq = b.pieces[b.side][KING];
+    if (!king_sq) return false;
+    int k = ctzll(king_sq);
+    for (int i = 0; i < 64; ++i) {
+        Color c = WHITE;
+        PieceType t = b.piece_at(i, c);
+        if (t != NONE && c == opp) {
+            if (i == k) return true;
+        }
+    }
+    return false;
+}
+
 int main() {
     init_zobrist();
     Board board;
@@ -348,6 +363,7 @@ int main() {
         }
         make_move(board, user_move);
         board.print();
+        if (is_check(board)) std::cout << "Check!\n";
         if (is_repetition(board)) std::cout << "Draw by repetition detected.\n";
         auto ai_legal = generate_legal_moves(board);
         if (!ai_legal.empty()) {
