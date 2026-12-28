@@ -29,7 +29,6 @@ struct Board {
 };
 
 uint64_t zobrist_table[2][6][64];
-std::unordered_map<uint64_t, int> transposition_table;
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -91,7 +90,6 @@ int get_piece_value(PieceType t) {
 }
 
 int evaluate(const Board& b) {
-    if (transposition_table.count(b.zobrist_key)) return transposition_table.at(b.zobrist_key);
     int score = 0;
     for (int c = 0; c < 2; ++c) {
         for (int t = 0; t < 6; ++t) {
@@ -326,7 +324,7 @@ int main() {
     init_zobrist();
     Board board;
     board.pieces[WHITE][PAWN] = 0xFF00;
-    board.pieces[BLACK][PAWN] = 0xFF000000000000ULL;
+    board.pieces[BLACK][PAWN] = 0xFF00000000000000ULL;
     board.pieces[WHITE][ROOK] = 0x81;
     board.pieces[BLACK][ROOK] = 0x8100000000000000ULL;
     board.pieces[WHITE][KING] = 0x10;
