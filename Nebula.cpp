@@ -5,6 +5,11 @@
 #include <cctype>
 #include <cstdint>
 #include <random>
+#include <unordered_map>
+
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 enum Color { WHITE, BLACK };
 enum PieceType { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE };
@@ -22,6 +27,7 @@ struct Board {
     uint8_t castling_rights = 0xF;
     uint64_t zobrist_key = 0;
     std::vector<std::string> history;
+    std::unordered_map<uint64_t, int> pos_counts;
 
     void print() const;
     PieceType piece_at(int sq, Color& out_color) const;
@@ -29,19 +35,14 @@ struct Board {
 
 uint64_t zobrist_table[2][6][64];
 
-#ifdef _MSC_VER
-#include <intrin.h>
 inline int ctzll(uint64_t v) {
+#ifdef _MSC_VER
     unsigned long idx;
     return _BitScanForward64(&idx, v) ? static_cast<int>(idx) : 0;
-}
 #else
-inline int ctzll(uint64_t v) {
     return (v == 0) ? 0 : __builtin_ctzll(v);
-}
 #endif
-
-std::string move_to_uci(const Move& m);
+}
 
 void init_zobrist() {
     std::mt19937_64 rng(1337);
@@ -67,6 +68,11 @@ uint64_t compute_hash(const Board& b) {
         }
     }
     return h;
+}
+
+bool is_repetition(const Board& b) {
+    auto it = b.pos_counts.find(b.zobrist_key);
+    return (it != b.pos_counts.end() && it->second >= 2);
 }
 
 PieceType Board::piece_at(int sq, Color& out_color) const {
@@ -155,8 +161,7 @@ void Board::print() const {
         }
         std::cout << "\n";
     }
-    std::cout << "  a b c d e f g h\n";
-    std::cout << "History: ";
+    std::cout << "  a b c d e f g h\nHistory: ";
     for (const auto& m : history) std::cout << m << " ";
     std::cout << "\n";
 }
@@ -261,7 +266,7 @@ void make_move(Board& b, const Move& m) {
     if (moved == PAWN && m.to == b.en_passant_sq && b.en_passant_sq != -1) {
         int captured_sq = m.to + (c == WHITE ? -8 : 8);
         if (captured_sq >= 0 && captured_sq <= 63) {
-            Color cap_c = WHITE;
+            Color cap_c = (c == WHITE ? BLACK : WHITE);
             PieceType cap_t = b.piece_at(captured_sq, cap_c);
             if (cap_t == PAWN && cap_c != c) {
                 b.pieces[cap_c][cap_t] &= ~(1ULL << captured_sq);
@@ -281,7 +286,7 @@ void make_move(Board& b, const Move& m) {
         int rook_from = (m.to == m.from + 2) ? m.from + 3 : m.from - 4;
         int rook_to = (m.to == m.from + 2) ? m.from + 1 : m.from - 1;
         if (rook_from >= 0 && rook_from <= 63 && rook_to >= 0 && rook_to <= 63) {
-            Color rc = WHITE;
+            Color rc = c;
             PieceType rt = b.piece_at(rook_from, rc);
             if (rt == ROOK && rc == c) {
                 b.pieces[c][ROOK] &= ~(1ULL << rook_from);
@@ -303,6 +308,7 @@ void make_move(Board& b, const Move& m) {
     }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
     b.zobrist_key = compute_hash(b);
+    b.pos_counts[b.zobrist_key]++;
 }
 
 std::vector<Move> generate_legal_moves(const Board& b) {
@@ -330,6 +336,7 @@ int main() {
     board.pieces[BLACK][KING] = 0x1000000000000000ULL;
     board.castling_rights = 0xF;
     board.zobrist_key = compute_hash(board);
+    board.pos_counts[board.zobrist_key] = 1;
     std::string line;
     while (std::getline(std::cin, line)) {
         if (trim(line) == "quit") break;
@@ -341,6 +348,7 @@ int main() {
         }
         make_move(board, user_move);
         board.print();
+        if (is_repetition(board)) std::cout << "Draw by repetition detected.\n";
         auto ai_legal = generate_legal_moves(board);
         if (!ai_legal.empty()) {
             Move best_move = ai_legal[0];
