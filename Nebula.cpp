@@ -5,7 +5,6 @@
 #include <cctype>
 #include <cstdint>
 #include <random>
-#include <unordered_map>
 
 enum Color { WHITE, BLACK };
 enum PieceType { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING, NONE };
@@ -281,7 +280,7 @@ void make_move(Board& b, const Move& m) {
     if (moved == KING && (m.to == m.from + 2 || m.to == m.from - 2)) {
         int rook_from = (m.to == m.from + 2) ? m.from + 3 : m.from - 4;
         int rook_to = (m.to == m.from + 2) ? m.from + 1 : m.from - 1;
-        if (rook_from >= 0 && rook_from <= 63) {
+        if (rook_from >= 0 && rook_from <= 63 && rook_to >= 0 && rook_to <= 63) {
             Color rc = WHITE;
             PieceType rt = b.piece_at(rook_from, rc);
             if (rt == ROOK && rc == c) {
