@@ -236,7 +236,7 @@ void make_move(Board& b, const Move& m) {
     b.history.push_back(move_to_uci(m));
     Color at_c = WHITE;
     PieceType at_t = b.piece_at(m.to, at_c);
-    if (at_t != NONE && at_c != c) b.pieces[at_c][at_t] &= ~(1ULL << m.to);
+    if (at_t != NONE) b.pieces[at_c][at_t] &= ~(1ULL << m.to);
     if (moved == PAWN && m.to == b.en_passant_sq && b.en_passant_sq != -1) {
         int captured_sq = m.to + (c == WHITE ? -8 : 8);
         Color cap_c = (c == WHITE ? BLACK : WHITE);
@@ -254,7 +254,7 @@ void make_move(Board& b, const Move& m) {
     if (moved == KING && (m.to == m.from + 2 || m.to == m.from - 2)) {
         int rook_from = (m.to == m.from + 2) ? m.from + 3 : m.from - 4;
         int rook_to = (m.to == m.from + 2) ? m.from + 1 : m.from - 1;
-        if (rook_from >= 0 && rook_from < 64) {
+        if (rook_from >= 0 && rook_from < 64 && rook_to >= 0 && rook_to < 64) {
             b.pieces[c][ROOK] &= ~(1ULL << rook_from);
             b.pieces[c][ROOK] |= (1ULL << rook_to);
         }
@@ -291,6 +291,11 @@ bool is_check(const Board& b) {
     return false;
 }
 
+bool is_threefold_repetition(const Board& b) {
+    auto it = b.pos_counts.find(b.zobrist_key);
+    return it != b.pos_counts.end() && it->second >= 3;
+}
+
 int main() {
     init_zobrist();
     Board board;
@@ -314,6 +319,10 @@ int main() {
         make_move(board, user_move);
         board.print();
         if (is_check(board)) std::cout << "Check!\n";
+        if (is_threefold_repetition(board)) {
+            std::cout << "Draw by threefold repetition!\n";
+            break;
+        }
         auto ai_legal = generate_legal_moves(board);
         if (!ai_legal.empty()) {
             Move best_move = ai_legal[0];
@@ -326,6 +335,10 @@ int main() {
             }
             std::cout << "Nebula: " << move_to_uci(best_move) << " (Eval: " << best_score << ")\n";
             make_move(board, best_move);
+            if (is_threefold_repetition(board)) {
+                std::cout << "Draw by threefold repetition!\n";
+                break;
+            }
         }
     }
     return 0;
