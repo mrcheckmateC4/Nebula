@@ -86,27 +86,23 @@ PieceType Board::piece_at(int sq, Color& out_color) const {
     return NONE;
 }
 
-int get_pst_value(PieceType t, int sq, Color c) {
-    static const int pawn_table[64] = {0,0,0,0,0,0,0,0, 5,10,10,-20,-20,10,10,5, 5,-5,-10,0,0,-10,-5,5, 0,0,0,20,20,0,0,0, 5,5,10,25,25,10,5,5, 10,10,20,30,30,20,10,10, 50,50,50,50,50,50,50,50, 0,0,0,0,0,0,0,0};
-    int val = (t == PAWN) ? pawn_table[c == WHITE ? sq : (sq ^ 56)] : 0;
-    return (c == WHITE) ? val : -val;
+int get_material_score(const Board& b) {
+    static const int values[] = {100, 320, 330, 500, 900, 20000};
+    int score = 0;
+    for (int t = 0; t < 6; ++t) {
+        int count_w = 0;
+        int count_b = 0;
+        uint64_t pw = b.pieces[WHITE][t];
+        uint64_t pb = b.pieces[BLACK][t];
+        while (pw) { pw &= (pw - 1); count_w++; }
+        while (pb) { pb &= (pb - 1); count_b++; }
+        score += (count_w - count_b) * values[t];
+    }
+    return (b.side == WHITE) ? score : -score;
 }
 
 int evaluate(const Board& b) {
-    int score = 0;
-    for (int c = 0; c < 2; ++c) {
-        for (int t = 0; t < 6; ++t) {
-            uint64_t p = b.pieces[c][t];
-            while (p) {
-                int sq = ctzll(p);
-                static const int base[] = {100, 320, 330, 500, 900, 20000};
-                int val = base[t] + get_pst_value(static_cast<PieceType>(t), sq, static_cast<Color>(c));
-                score += (c == WHITE ? val : -val);
-                p &= (p - 1);
-            }
-        }
-    }
-    return (b.side == WHITE) ? score : -score;
+    return get_material_score(b);
 }
 
 int see(const Board& b, int to) {
@@ -274,7 +270,9 @@ std::vector<Move> generate_legal_moves(const Board& b) {
         Color c = WHITE;
         PieceType t = b.piece_at(i, c);
         if (t != NONE && c == b.side) {
-            for (int j = 0; j < 64; ++j) if (i != j) moves.push_back({i, j, NONE});
+            for (int j = 0; j < 64; ++j) {
+                if (i != j) moves.push_back({i, j, NONE});
+            }
         }
     }
     return moves;
