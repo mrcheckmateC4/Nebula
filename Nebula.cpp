@@ -31,18 +31,31 @@ struct Board {
 
     void print() const;
     PieceType piece_at(int sq, Color& out_color) const;
+    uint64_t occupancy() const;
+    uint64_t occupancy(Color c) const;
 };
 
 uint64_t zobrist_table[2][6][64];
+uint64_t zobrist_side;
+uint64_t zobrist_castling[16];
+uint64_t zobrist_ep[8];
 
 inline int ctzll(uint64_t v) {
-    if (v == 0) return 0;
+    if (v == 0) return -1;
 #ifdef _MSC_VER
     unsigned long idx;
     _BitScanForward64(&idx, v);
     return static_cast<int>(idx);
 #else
     return __builtin_ctzll(v);
+#endif
+}
+
+inline int popcnt(uint64_t v) {
+#ifdef _MSC_VER
+    return static_cast<int>(__popcnt64(v));
+#else
+    return __builtin_popcountll(v);
 #endif
 }
 
@@ -55,6 +68,9 @@ void init_zobrist() {
             }
         }
     }
+    zobrist_side = rng();
+    for (int i = 0; i < 16; ++i) zobrist_castling[i] = rng();
+    for (int i = 0; i < 8; ++i) zobrist_ep[i] = rng();
 }
 
 uint64_t compute_hash(const Board& b) {
@@ -64,11 +80,14 @@ uint64_t compute_hash(const Board& b) {
             uint64_t p = b.pieces[c][t];
             while (p) {
                 int sq = ctzll(p);
-                h ^= zobrist_table[c][t][sq];
+                if (sq >= 0) h ^= zobrist_table[c][t][sq];
                 p &= (p - 1);
             }
         }
     }
+    if (b.side == BLACK) h ^= zobrist_side;
+    h ^= zobrist_castling[b.castling_rights & 0xF];
+    if (b.en_passant_sq != -1) h ^= zobrist_ep[b.en_passant_sq % 8];
     return h;
 }
 
@@ -86,16 +105,26 @@ PieceType Board::piece_at(int sq, Color& out_color) const {
     return NONE;
 }
 
+uint64_t Board::occupancy() const {
+    uint64_t occ = 0;
+    for (int c = 0; c < 2; ++c)
+        for (int t = 0; t < 6; ++t)
+            occ |= pieces[c][t];
+    return occ;
+}
+
+uint64_t Board::occupancy(Color c) const {
+    uint64_t occ = 0;
+    for (int t = 0; t < 6; ++t) occ |= pieces[c][t];
+    return occ;
+}
+
 int get_material_score(const Board& b) {
     static const int values[] = {100, 320, 330, 500, 900, 20000};
     int score = 0;
     for (int t = 0; t < 6; ++t) {
-        int count_w = 0;
-        int count_b = 0;
-        uint64_t pw = b.pieces[WHITE][t];
-        uint64_t pb = b.pieces[BLACK][t];
-        while (pw) { pw &= (pw - 1); count_w++; }
-        while (pb) { pb &= (pb - 1); count_b++; }
+        int count_w = popcnt(b.pieces[WHITE][t]);
+        int count_b = popcnt(b.pieces[BLACK][t]);
         score += (count_w - count_b) * values[t];
     }
     return (b.side == WHITE) ? score : -score;
@@ -185,6 +214,7 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
         uint64_t kings = b.pieces[b.side][KING];
         if (kings == 0) return false;
         int from = ctzll(kings);
+        if (from < 0) return false;
         int to = (s == "O-O") ? from + 2 : from - 2;
         for (const auto& m : legal) if (m.from == from && m.to == to) { out_move = m; return true; }
         return false;
@@ -204,7 +234,8 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
     for (const auto& m : legal) {
         if (m.to != to) continue;
         Color c = WHITE;
-        if (b.piece_at(m.from, c) == pt && c == b.side) { out_move = m; return true; }
+        PieceType moved = b.piece_at(m.from, c);
+        if (moved == pt && c == b.side) { out_move = m; return true; }
     }
     return false;
 }
@@ -215,7 +246,17 @@ bool parse_user_move(const std::string& s, const std::vector<Move>& legal, Move&
     if (f1 < 0 || f1 > 7 || r1 < 0 || r1 > 7 || f2 < 0 || f2 > 7 || r2 < 0 || r2 > 7) return false;
     int from = r1 * 8 + f1;
     int to = r2 * 8 + f2;
-    for (const auto& m : legal) if (m.from == from && m.to == to) { out_move = m; return true; }
+    PieceType promo = NONE;
+    if (s.size() >= 5u) {
+        promo = char_to_piece_type(s[4]);
+        if (promo == NONE || promo == KING) promo = NONE;
+    }
+    for (const auto& m : legal) {
+        if (m.from == from && m.to == to && m.promotion == promo) {
+            out_move = m;
+            return true;
+        }
+    }
     return false;
 }
 
@@ -225,6 +266,15 @@ std::string move_to_uci(const Move& m) {
     s += static_cast<char>('1' + (m.from / 8));
     s += static_cast<char>('a' + (m.to % 8));
     s += static_cast<char>('1' + (m.to / 8));
+    if (m.promotion != NONE) {
+        switch (m.promotion) {
+            case QUEEN: s += 'q'; break;
+            case ROOK: s += 'r'; break;
+            case BISHOP: s += 'b'; break;
+            case KNIGHT: s += 'n'; break;
+            default: break;
+        }
+    }
     return s;
 }
 
@@ -233,17 +283,24 @@ void make_move(Board& b, const Move& m) {
     Color moved_color = WHITE;
     PieceType moved = b.piece_at(m.from, moved_color);
     if (moved == NONE || moved_color != c) return;
+    if (moved >= 6) return;
     b.history.push_back(move_to_uci(m));
     Color at_c = WHITE;
     PieceType at_t = b.piece_at(m.to, at_c);
-    if (at_t != NONE) b.pieces[at_c][at_t] &= ~(1ULL << m.to);
+    if (at_t != NONE && at_t < 6) b.pieces[at_c][at_t] &= ~(1ULL << m.to);
     if (moved == PAWN && m.to == b.en_passant_sq && b.en_passant_sq != -1) {
         int captured_sq = m.to + (c == WHITE ? -8 : 8);
-        Color cap_c = (c == WHITE ? BLACK : WHITE);
-        b.pieces[cap_c][PAWN] &= ~(1ULL << captured_sq);
+        if (captured_sq >= 0 && captured_sq < 64) {
+            Color cap_c = (c == WHITE ? BLACK : WHITE);
+            b.pieces[cap_c][PAWN] &= ~(1ULL << captured_sq);
+        }
     }
     b.pieces[c][moved] &= ~(1ULL << m.from);
-    b.pieces[c][moved] |= (1ULL << m.to);
+    if (m.promotion != NONE && m.promotion < 6) {
+        b.pieces[c][m.promotion] |= (1ULL << m.to);
+    } else {
+        b.pieces[c][moved] |= (1ULL << m.to);
+    }
     b.en_passant_sq = -1;
     if (moved == PAWN) {
         int from_rank = m.from / 8;
@@ -259,36 +316,226 @@ void make_move(Board& b, const Move& m) {
             b.pieces[c][ROOK] |= (1ULL << rook_to);
         }
     }
+    if (moved == KING) b.castling_rights &= (c == WHITE ? 0xC : 0x3);
+    if (moved == ROOK) {
+        if (m.from == 0) b.castling_rights &= 0xE;
+        else if (m.from == 7) b.castling_rights &= 0xD;
+        else if (m.from == 56) b.castling_rights &= 0xB;
+        else if (m.from == 63) b.castling_rights &= 0x7;
+    }
     b.side = (b.side == WHITE) ? BLACK : WHITE;
     b.zobrist_key = compute_hash(b);
     b.pos_counts[b.zobrist_key]++;
 }
 
-std::vector<Move> generate_legal_moves(const Board& b) {
-    std::vector<Move> moves;
-    for (int i = 0; i < 64; ++i) {
-        Color c = WHITE;
-        PieceType t = b.piece_at(i, c);
-        if (t != NONE && c == b.side) {
-            for (int j = 0; j < 64; ++j) {
-                if (i != j) moves.push_back({i, j, NONE});
-            }
+constexpr uint64_t FILE_A = 0x0101010101010101ULL;
+constexpr uint64_t FILE_H = 0x8080808080808080ULL;
+
+inline uint64_t shift_n(uint64_t b) { return b << 8; }
+inline uint64_t shift_s(uint64_t b) { return b >> 8; }
+inline uint64_t shift_e(uint64_t b) { return (b & ~FILE_H) << 1; }
+inline uint64_t shift_w(uint64_t b) { return (b & ~FILE_A) >> 1; }
+inline uint64_t shift_ne(uint64_t b) { return (b & ~FILE_H) << 9; }
+inline uint64_t shift_nw(uint64_t b) { return (b & ~FILE_A) << 7; }
+inline uint64_t shift_se(uint64_t b) { return (b & ~FILE_H) >> 7; }
+inline uint64_t shift_sw(uint64_t b) { return (b & ~FILE_A) >> 9; }
+
+uint64_t knight_attacks(int sq) {
+    uint64_t b = 1ULL << sq;
+    return shift_n(shift_n(shift_e(b))) | shift_n(shift_n(shift_w(b))) |
+           shift_s(shift_s(shift_e(b))) | shift_s(shift_s(shift_w(b))) |
+           shift_e(shift_e(shift_n(b))) | shift_e(shift_e(shift_s(b))) |
+           shift_w(shift_w(shift_n(b))) | shift_w(shift_w(shift_s(b)));
+}
+
+uint64_t king_attacks(int sq) {
+    uint64_t b = 1ULL << sq;
+    return shift_n(b) | shift_s(b) | shift_e(b) | shift_w(b) |
+           shift_ne(b) | shift_nw(b) | shift_se(b) | shift_sw(b);
+}
+
+uint64_t sliding_attacks(int sq, uint64_t occ, int dir) {
+    uint64_t attacks = 0;
+    uint64_t b = 1ULL << sq;
+    while (true) {
+        uint64_t next = 0;
+        if (dir == 0) next = shift_n(b);
+        else if (dir == 1) next = shift_s(b);
+        else if (dir == 2) next = shift_e(b);
+        else if (dir == 3) next = shift_w(b);
+        else if (dir == 4) next = shift_ne(b);
+        else if (dir == 5) next = shift_nw(b);
+        else if (dir == 6) next = shift_se(b);
+        else if (dir == 7) next = shift_sw(b);
+        if (!next) break;
+        attacks |= next;
+        if (next & occ) break;
+        b = next;
+    }
+    return attacks;
+}
+
+uint64_t bishop_attacks(int sq, uint64_t occ) {
+    return sliding_attacks(sq, occ, 4) | sliding_attacks(sq, occ, 5) | sliding_attacks(sq, occ, 6) | sliding_attacks(sq, occ, 7);
+}
+
+uint64_t rook_attacks(int sq, uint64_t occ) {
+    return sliding_attacks(sq, occ, 0) | sliding_attacks(sq, occ, 1) | sliding_attacks(sq, occ, 2) | sliding_attacks(sq, occ, 3);
+}
+
+uint64_t queen_attacks(int sq, uint64_t occ) {
+    return rook_attacks(sq, occ) | bishop_attacks(sq, occ);
+}
+
+bool is_square_attacked(const Board& b, int sq, Color by);
+
+void add_pawn_moves(const Board& b, Color c, int sq, uint64_t occ, uint64_t opp, std::vector<Move>& moves) {
+    int forward = (c == WHITE) ? 8 : -8;
+    int start_rank = (c == WHITE) ? 1 : 6;
+    int promo_rank = (c == WHITE) ? 7 : 0;
+    int to = sq + forward;
+    if (to >= 0 && to < 64 && !(occ & (1ULL << to))) {
+        if (to / 8 == promo_rank) {
+            moves.push_back({sq, to, QUEEN}); moves.push_back({sq, to, ROOK});
+            moves.push_back({sq, to, BISHOP}); moves.push_back({sq, to, KNIGHT});
+        } else {
+            moves.push_back({sq, to, NONE});
+            int to2 = sq + 2 * forward;
+            if (sq / 8 == start_rank && to2 >= 0 && to2 < 64 && !(occ & (1ULL << to2))) moves.push_back({sq, to2, NONE});
         }
     }
-    return moves;
+    uint64_t pawn = 1ULL << sq;
+    uint64_t attacks = (c == WHITE) ? (shift_ne(pawn) | shift_nw(pawn)) : (shift_se(pawn) | shift_sw(pawn));
+    attacks &= opp;
+    if (b.en_passant_sq != -1) attacks |= (1ULL << b.en_passant_sq);
+    while (attacks) {
+        int target = ctzll(attacks);
+        if (target < 0) break;
+        if (target / 8 == promo_rank) {
+            moves.push_back({sq, target, QUEEN}); moves.push_back({sq, target, ROOK});
+            moves.push_back({sq, target, BISHOP}); moves.push_back({sq, target, KNIGHT});
+        } else {
+            moves.push_back({sq, target, NONE});
+        }
+        attacks &= attacks - 1;
+    }
+}
+
+void add_knight_moves(int sq, uint64_t own, std::vector<Move>& moves) {
+    uint64_t attacks = knight_attacks(sq) & ~own;
+    while (attacks) {
+        int to = ctzll(attacks);
+        if (to < 0) break;
+        moves.push_back({sq, to, NONE});
+        attacks &= attacks - 1;
+    }
+}
+
+void add_bishop_moves(int sq, uint64_t occ, uint64_t own, std::vector<Move>& moves) {
+    uint64_t attacks = bishop_attacks(sq, occ) & ~own;
+    while (attacks) {
+        int to = ctzll(attacks);
+        if (to < 0) break;
+        moves.push_back({sq, to, NONE});
+        attacks &= attacks - 1;
+    }
+}
+
+void add_rook_moves(int sq, uint64_t occ, uint64_t own, std::vector<Move>& moves) {
+    uint64_t attacks = rook_attacks(sq, occ) & ~own;
+    while (attacks) {
+        int to = ctzll(attacks);
+        if (to < 0) break;
+        moves.push_back({sq, to, NONE});
+        attacks &= attacks - 1;
+    }
+}
+
+void add_queen_moves(int sq, uint64_t occ, uint64_t own, std::vector<Move>& moves) {
+    uint64_t attacks = queen_attacks(sq, occ) & ~own;
+    while (attacks) {
+        int to = ctzll(attacks);
+        if (to < 0) break;
+        moves.push_back({sq, to, NONE});
+        attacks &= attacks - 1;
+    }
+}
+
+void add_king_moves(const Board& b, Color c, int sq, uint64_t own, std::vector<Move>& moves) {
+    uint64_t attacks = king_attacks(sq) & ~own;
+    while (attacks) {
+        int to = ctzll(attacks);
+        if (to < 0) break;
+        moves.push_back({sq, to, NONE});
+        attacks &= attacks - 1;
+    }
+    uint64_t occ = b.occupancy();
+    if (c == WHITE) {
+        if ((b.castling_rights & 1) && sq == 4 && !(occ & 0x6ULL) && !(is_square_attacked(b, 4, BLACK)) && !(is_square_attacked(b, 5, BLACK)) && !(is_square_attacked(b, 6, BLACK))) moves.push_back({sq, sq + 2, NONE});
+        if ((b.castling_rights & 2) && sq == 4 && !(occ & 0x70ULL) && !(is_square_attacked(b, 4, BLACK)) && !(is_square_attacked(b, 3, BLACK)) && !(is_square_attacked(b, 2, BLACK))) moves.push_back({sq, sq - 2, NONE});
+    } else {
+        if ((b.castling_rights & 4) && sq == 60 && !(occ & (0x6ULL << 56)) && !(is_square_attacked(b, 60, WHITE)) && !(is_square_attacked(b, 61, WHITE)) && !(is_square_attacked(b, 62, WHITE))) moves.push_back({sq, sq + 2, NONE});
+        if ((b.castling_rights & 8) && sq == 60 && !(occ & (0x70ULL << 56)) && !(is_square_attacked(b, 60, WHITE)) && !(is_square_attacked(b, 59, WHITE)) && !(is_square_attacked(b, 58, WHITE))) moves.push_back({sq, sq - 2, NONE});
+    }
+}
+
+std::vector<Move> generate_legal_moves(const Board& b) {
+    std::vector<Move> moves;
+    Color c = b.side;
+    uint64_t own = b.occupancy(c);
+    uint64_t opp = b.occupancy(c == WHITE ? BLACK : WHITE);
+    uint64_t occ = own | opp;
+    for (int t = 0; t < 6; ++t) {
+        uint64_t pieces = b.pieces[c][t];
+        while (pieces) {
+            int sq = ctzll(pieces);
+            if (sq < 0) break;
+            if (t == PAWN) add_pawn_moves(b, c, sq, occ, opp, moves);
+            else if (t == KNIGHT) add_knight_moves(sq, own, moves);
+            else if (t == BISHOP) add_bishop_moves(sq, occ, own, moves);
+            else if (t == ROOK) add_rook_moves(sq, occ, own, moves);
+            else if (t == QUEEN) add_queen_moves(sq, occ, own, moves);
+            else if (t == KING) add_king_moves(b, c, sq, own, moves);
+            pieces &= pieces - 1;
+        }
+    }
+    std::vector<Move> legal;
+    for (const auto& m : moves) {
+        Board temp = b;
+        make_move(temp, m);
+        uint64_t king_sq = temp.pieces[c][KING];
+        if (king_sq && !is_square_attacked(temp, ctzll(king_sq), c == WHITE ? BLACK : WHITE)) {
+            legal.push_back(m);
+        }
+    }
+    return legal;
+}
+
+bool is_square_attacked(const Board& b, int sq, Color by) {
+    if (sq < 0 || sq > 63) return false;
+    uint64_t occ = b.occupancy();
+    uint64_t pawns = b.pieces[by][PAWN];
+    if (by == WHITE) {
+        if (shift_sw(1ULL << sq) & pawns) return true;
+        if (shift_se(1ULL << sq) & pawns) return true;
+    } else {
+        if (shift_nw(1ULL << sq) & pawns) return true;
+        if (shift_ne(1ULL << sq) & pawns) return true;
+    }
+    if (knight_attacks(sq) & b.pieces[by][KNIGHT]) return true;
+    if (king_attacks(sq) & b.pieces[by][KING]) return true;
+    if (bishop_attacks(sq, occ) & (b.pieces[by][BISHOP] | b.pieces[by][QUEEN])) return true;
+    if (rook_attacks(sq, occ) & (b.pieces[by][ROOK] | b.pieces[by][QUEEN])) return true;
+    return false;
 }
 
 bool is_check(const Board& b) {
     Color opp = (b.side == WHITE) ? BLACK : WHITE;
     uint64_t king_sq = b.pieces[b.side][KING];
     if (!king_sq) return false;
-    int k = ctzll(king_sq);
-    for (int i = 0; i < 64; ++i) {
-        Color c = WHITE;
-        PieceType t = b.piece_at(i, c);
-        if (t != NONE && c == opp && i == k) return true;
-    }
-    return false;
+    int ksq = ctzll(king_sq);
+    if (ksq < 0) return false;
+    return is_square_attacked(b, ksq, opp);
 }
 
 bool is_threefold_repetition(const Board& b) {
@@ -303,6 +550,12 @@ int main() {
     board.pieces[BLACK][PAWN] = 0xFF00000000000000ULL;
     board.pieces[WHITE][ROOK] = 0x81;
     board.pieces[BLACK][ROOK] = 0x8100000000000000ULL;
+    board.pieces[WHITE][KNIGHT] = 0x42;
+    board.pieces[BLACK][KNIGHT] = 0x4200000000000000ULL;
+    board.pieces[WHITE][BISHOP] = 0x24;
+    board.pieces[BLACK][BISHOP] = 0x2400000000000000ULL;
+    board.pieces[WHITE][QUEEN] = 0x08;
+    board.pieces[BLACK][QUEEN] = 0x0800000000000000ULL;
     board.pieces[WHITE][KING] = 0x10;
     board.pieces[BLACK][KING] = 0x1000000000000000ULL;
     board.zobrist_key = compute_hash(board);
@@ -319,10 +572,7 @@ int main() {
         make_move(board, user_move);
         board.print();
         if (is_check(board)) std::cout << "Check!\n";
-        if (is_threefold_repetition(board)) {
-            std::cout << "Draw by threefold repetition!\n";
-            break;
-        }
+        if (is_threefold_repetition(board)) { std::cout << "Draw by threefold repetition!\n"; break; }
         auto ai_legal = generate_legal_moves(board);
         if (!ai_legal.empty()) {
             Move best_move = ai_legal[0];
@@ -335,10 +585,7 @@ int main() {
             }
             std::cout << "Nebula: " << move_to_uci(best_move) << " (Eval: " << best_score << ")\n";
             make_move(board, best_move);
-            if (is_threefold_repetition(board)) {
-                std::cout << "Draw by threefold repetition!\n";
-                break;
-            }
+            if (is_threefold_repetition(board)) { std::cout << "Draw by threefold repetition!\n"; break; }
         }
     }
     return 0;
