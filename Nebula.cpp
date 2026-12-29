@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <random>
 #include <unordered_map>
+#include <chrono>
+#include <limits>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -33,6 +35,48 @@ struct Board {
     PieceType piece_at(int sq, Color& out_color) const;
     uint64_t occupancy() const;
     uint64_t occupancy(Color c) const;
+};
+
+struct TTEntry {
+    uint64_t key = 0;
+    int depth = 0;
+    int score = 0;
+    int flag = 0;
+    Move best_move{0, 0, NONE};
+};
+
+enum TTFlag { TT_EXACT = 0, TT_ALPHA = 1, TT_BETA = 2 };
+
+class TranspositionTable {
+    std::vector<TTEntry> table;
+    size_t mask = 0;
+public:
+    explicit TranspositionTable(size_t mb = 16) { resize(mb); }
+    void resize(size_t mb) {
+        size_t entries = (mb * 1024 * 1024) / sizeof(TTEntry);
+        size_t pow2 = 1;
+        while (pow2 < entries) pow2 <<= 1;
+        table.assign(pow2, TTEntry());
+        mask = pow2 - 1;
+    }
+    void clear() { std::fill(table.begin(), table.end(), TTEntry()); }
+    TTEntry* probe(uint64_t key) {
+        size_t idx = static_cast<size_t>(key) & mask;
+        TTEntry* e = &table[idx];
+        if (e->key == key) return e;
+        return nullptr;
+    }
+    void store(uint64_t key, int depth, int score, int flag, const Move& mv) {
+        size_t idx = static_cast<size_t>(key) & mask;
+        TTEntry* e = &table[idx];
+        if (e->key == 0 || depth >= e->depth) {
+            e->key = key;
+            e->depth = depth;
+            e->score = score;
+            e->flag = flag;
+            e->best_move = mv;
+        }
+    }
 };
 
 uint64_t zobrist_table[2][6][64];
@@ -134,13 +178,7 @@ int evaluate(const Board& b) {
     return get_material_score(b);
 }
 
-int see(const Board& b, int to) {
-    Color target_c = WHITE;
-    PieceType target_t = b.piece_at(to, target_c);
-    return (target_t == NONE) ? 0 : 100;
-}
-
-int quiesce(Board b, int alpha, int beta) {
+int quiesce(const Board& b, int alpha, int beta) {
     int stand_pat = evaluate(b);
     if (stand_pat >= beta) return beta;
     if (alpha < stand_pat) alpha = stand_pat;
@@ -406,8 +444,9 @@ void add_pawn_moves(const Board& b, Color c, int sq, uint64_t occ, uint64_t opp,
     }
     uint64_t pawn = 1ULL << sq;
     uint64_t attacks = (c == WHITE) ? (shift_ne(pawn) | shift_nw(pawn)) : (shift_se(pawn) | shift_sw(pawn));
-    attacks &= opp;
-    if (b.en_passant_sq != -1) attacks |= (1ULL << b.en_passant_sq);
+    uint64_t ep_mask = 0;
+    if (b.en_passant_sq != -1) ep_mask = (1ULL << b.en_passant_sq);
+    attacks &= (opp | ep_mask);
     while (attacks) {
         int target = ctzll(attacks);
         if (target < 0) break;
@@ -543,8 +582,64 @@ bool is_threefold_repetition(const Board& b) {
     return it != b.pos_counts.end() && it->second >= 3;
 }
 
+int alpha_beta(Board& b, int depth, int alpha, int beta, TranspositionTable& tt, int ply = 0) {
+    if (depth <= 0) return quiesce(b, alpha, beta);
+    TTEntry* entry = tt.probe(b.zobrist_key);
+    if (entry && entry->depth >= depth) {
+        if (entry->flag == TT_EXACT) return entry->score;
+        if (entry->flag == TT_ALPHA && entry->score <= alpha) return alpha;
+        if (entry->flag == TT_BETA && entry->score >= beta) return beta;
+    }
+    std::vector<Move> moves = generate_legal_moves(b);
+    if (moves.empty()) {
+        return is_check(b) ? -20000 + ply : 0;
+    }
+    Move best_move{0, 0, NONE};
+    int best_score = -2000000;
+    int original_alpha = alpha;
+    for (const auto& m : moves) {
+        Board temp = b;
+        make_move(temp, m);
+        int score = -alpha_beta(temp, depth - 1, -beta, -alpha, tt, ply + 1);
+        if (score > best_score) {
+            best_score = score;
+            best_move = m;
+        }
+        if (score > alpha) alpha = score;
+        if (alpha >= beta) break;
+    }
+    int flag = TT_EXACT;
+    if (best_score <= original_alpha) flag = TT_ALPHA;
+    else if (best_score >= beta) flag = TT_BETA;
+    tt.store(b.zobrist_key, depth, best_score, flag, best_move);
+    return best_score;
+}
+
+Move find_best_move(Board& b, TranspositionTable& tt, int max_depth = 4) {
+    std::vector<Move> moves = generate_legal_moves(b);
+    if (moves.empty()) return Move{0, 0, NONE};
+    Move best_move = moves[0];
+    int best_score = -2000000;
+    for (int depth = 1; depth <= max_depth; ++depth) {
+        int alpha = -2000000;
+        int beta = 2000000;
+        for (const auto& m : moves) {
+            Board temp = b;
+            make_move(temp, m);
+            int score = -alpha_beta(temp, depth - 1, -beta, -alpha, tt);
+            if (score > best_score) {
+                best_score = score;
+                best_move = m;
+            }
+            if (score > alpha) alpha = score;
+        }
+    }
+    return best_move;
+}
+
 int main() {
     init_zobrist();
+    TranspositionTable tt(16);
     Board board;
     board.pieces[WHITE][PAWN] = 0xFF00;
     board.pieces[BLACK][PAWN] = 0xFF00000000000000ULL;
@@ -573,18 +668,12 @@ int main() {
         board.print();
         if (is_check(board)) std::cout << "Check!\n";
         if (is_threefold_repetition(board)) { std::cout << "Draw by threefold repetition!\n"; break; }
-        auto ai_legal = generate_legal_moves(board);
-        if (!ai_legal.empty()) {
-            Move best_move = ai_legal[0];
-            int best_score = -2000000;
-            for (const auto& m : ai_legal) {
-                Board temp = board;
-                make_move(temp, m);
-                int score = quiesce(temp, -200000, 200000) + see(board, m.to);
-                if (score > best_score) { best_score = score; best_move = m; }
-            }
-            std::cout << "Nebula: " << move_to_uci(best_move) << " (Eval: " << best_score << ")\n";
-            make_move(board, best_move);
+        Move ai_move = find_best_move(board, tt, 4);
+        if (ai_move.from != ai_move.to) {
+            std::cout << "Nebula: " << move_to_uci(ai_move) << "\n";
+            make_move(board, ai_move);
+            board.print();
+            if (is_check(board)) std::cout << "Check!\n";
             if (is_threefold_repetition(board)) { std::cout << "Draw by threefold repetition!\n"; break; }
         }
     }
