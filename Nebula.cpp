@@ -8,6 +8,7 @@
 #include <chrono>
 #include <array>
 #include <cmath>
+#include <limits>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -178,6 +179,9 @@ int evaluate(const Board& b) {
     return (b.side == WHITE) ? score : -score;
 }
 
+constexpr int INF = 2000000;
+constexpr int MATE_SCORE = 100000;
+
 int quiesce(const Board& b, int alpha, int beta) {
     int stand_pat = evaluate(b);
     if (stand_pat >= beta) return beta;
@@ -241,6 +245,7 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
     if (i < s.size() && (s[i] == 'K' || s[i] == 'Q' || s[i] == 'R' || s[i] == 'B' || s[i] == 'N')) pt = char_to_piece_type(s[i++]);
     if (i < s.size() && s[i] == 'x') ++i;
     if (i + 1 >= s.size()) return false;
+    if (s[i] < 'a' || s[i] > 'h' || s[i+1] < '1' || s[i+1] > '8') return false;
     int to = (s[i + 1] - '1') * 8 + (s[i] - 'a');
     for (const auto& m : legal) {
         Color c = WHITE;
@@ -253,6 +258,7 @@ bool parse_user_move(const std::string& s, const std::vector<Move>& legal, Move&
     if (s.size() < 4u) return false;
     int from = (s[1] - '1') * 8 + (s[0] - 'a');
     int to = (s[3] - '1') * 8 + (s[2] - 'a');
+    if (from < 0 || from > 63 || to < 0 || to > 63) return false;
     PieceType promo = (s.size() >= 5u) ? char_to_piece_type(s[4]) : NONE;
     for (const auto& m : legal) {
         if (m.from == from && m.to == to && (promo == NONE || m.promotion == promo)) {
@@ -279,7 +285,10 @@ void make_move(Board& b, const Move& m) {
     PieceType moved = b.piece_at(m.from, &c);
     PieceType captured = b.piece_at(m.to, &oc);
     if (captured != NONE) b.pieces[oc][captured] &= ~(1ULL << m.to);
-    if (moved == PAWN && m.to == b.en_passant_sq) b.pieces[oc][PAWN] &= ~(1ULL << (m.to + (c == WHITE ? -8 : 8)));
+    if (moved == PAWN && m.to == b.en_passant_sq) {
+        int ep_capture_sq = m.to + (c == WHITE ? -8 : 8);
+        if (ep_capture_sq >= 0 && ep_capture_sq < 64) b.pieces[oc][PAWN] &= ~(1ULL << ep_capture_sq);
+    }
     b.pieces[c][moved] &= ~(1ULL << m.from);
     b.pieces[c][(m.promotion != NONE) ? m.promotion : moved] |= (1ULL << m.to);
     if (moved == KING && std::abs(m.from - m.to) == 2) {
@@ -342,12 +351,14 @@ bool is_square_attacked(const Board& b, int sq, Color by) {
 
 void add_pawn_moves(const Board& b, Color c, int sq, uint64_t occ, uint64_t opp, std::vector<Move>& m) {
     int f = (c == WHITE ? 8 : -8);
-    if (!(occ & (1ULL << (sq + f)))) {
-        if ((sq + f) / 8 == (c == WHITE ? 7 : 0)) {
-            for (PieceType p : {QUEEN, ROOK, BISHOP, KNIGHT}) m.push_back({sq, sq + f, p, 0});
+    int target_sq = sq + f;
+    if (target_sq >= 0 && target_sq < 64 && !(occ & (1ULL << target_sq))) {
+        if (target_sq / 8 == (c == WHITE ? 7 : 0)) {
+            for (PieceType p : {QUEEN, ROOK, BISHOP, KNIGHT}) m.push_back({sq, target_sq, p, 0});
         } else {
-            m.push_back({sq, sq + f, NONE, 0});
-            if (sq / 8 == (c == WHITE ? 1 : 6) && !(occ & (1ULL << (sq + 2 * f)))) m.push_back({sq, sq + 2 * f, NONE, 0});
+            m.push_back({sq, target_sq, NONE, 0});
+            int double_target = sq + 2 * f;
+            if (sq / 8 == (c == WHITE ? 1 : 6) && !(occ & (1ULL << target_sq)) && !(occ & (1ULL << double_target))) m.push_back({sq, double_target, NONE, 0});
         }
     }
     uint64_t att = (c == WHITE ? (shift_ne(1ULL << sq) | shift_nw(1ULL << sq)) : (shift_se(1ULL << sq) | shift_sw(1ULL << sq)));
@@ -411,8 +422,11 @@ std::vector<Move> generate_legal_moves(const Board& b) {
     }
     for (const auto& m : moves) {
         Board temp = b; make_move(temp, m);
-        int ksq = ctzll(temp.pieces[b.side][KING]);
-        if (ksq != -1 && !is_square_attacked(temp, ksq, b.side == WHITE ? BLACK : WHITE)) legal.push_back(m);
+        uint64_t king_bb = temp.pieces[b.side][KING];
+        if (king_bb != 0) {
+            int ksq = ctzll(king_bb);
+            if (!is_square_attacked(temp, ksq, b.side == WHITE ? BLACK : WHITE)) legal.push_back(m);
+        }
     }
     return legal;
 }
@@ -422,7 +436,14 @@ int alpha_beta(Board& b, int d, int a, int beta, TranspositionTable& tt, int ply
     TTEntry* tte = tt.probe(b.zobrist_key);
     Move tt_move = tte ? tte->best_move : Move{0,0,NONE};
     auto moves = generate_legal_moves(b);
-    if (moves.empty()) return 0;
+    if (moves.empty()) {
+        uint64_t king_bb = b.pieces[b.side][KING];
+        if (king_bb != 0) {
+            int ksq = ctzll(king_bb);
+            if (is_square_attacked(b, ksq, b.side == WHITE ? BLACK : WHITE)) return -MATE_SCORE + ply;
+        }
+        return 0;
+    }
     score_moves(b, moves, tt_move, ply);
     Move best_move = moves[0];
     for (const auto& m : moves) {
@@ -440,6 +461,29 @@ int alpha_beta(Board& b, int d, int a, int beta, TranspositionTable& tt, int ply
     }
     if (tte) tt.store(b.zobrist_key, d, a, TT_EXACT, best_move);
     return a;
+}
+
+Move search_best_move(Board& b, TranspositionTable& tt, int max_time_ms) {
+    using clock = std::chrono::steady_clock;
+    auto start = clock::now();
+    auto time_up = [&]() { return std::chrono::duration_cast<std::chrono::milliseconds>(clock::now() - start).count() >= max_time_ms; };
+    Move best_move{0, 0, NONE};
+    for (int depth = 1; depth <= 64; ++depth) {
+        if (time_up()) break;
+        int alpha = -INF, beta = INF;
+        auto moves = generate_legal_moves(b);
+        if (moves.empty()) break;
+        TTEntry* tte = tt.probe(b.zobrist_key);
+        Move tt_move = tte ? tte->best_move : Move{0,0,NONE};
+        score_moves(b, moves, tt_move, b.ply);
+        for (const auto& m : moves) {
+            Board next = b; make_move(next, m);
+            int s = -alpha_beta(next, depth - 1, -beta, -alpha, tt, b.ply + 1);
+            if (s > alpha) { alpha = s; best_move = m; }
+            if (alpha >= beta) break;
+        }
+    }
+    return best_move;
 }
 
 int main() {
@@ -460,12 +504,7 @@ int main() {
         if (parse_san(line, b, legal, m) || parse_user_move(line, legal, m)) {
             make_move(b, m);
             b.print();
-            Move best = {0, 0, NONE}; int best_s = -2000000;
-            for (auto& mv : generate_legal_moves(b)) {
-                Board next = b; make_move(next, mv);
-                int s = -alpha_beta(next, 3, -2000000, 2000000, tt, b.ply + 1);
-                if (s > best_s) { best_s = s; best = mv; }
-            }
+            Move best = search_best_move(b, tt, 1000);
             if (best.from != best.to) {
                 std::cout << "Nebula: " << move_to_uci(best) << "\n";
                 make_move(b, best);
