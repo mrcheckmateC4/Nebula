@@ -9,6 +9,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <cstdlib>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -125,7 +126,9 @@ uint64_t compute_hash(const Board& b) {
     }
     if (b.side == BLACK) h ^= zobrist_side;
     h ^= zobrist_castling[b.castling_rights & 0xF];
-    if (b.en_passant_sq >= 0 && b.en_passant_sq < 64) h ^= zobrist_ep[b.en_passant_sq % 8];
+    if (b.en_passant_sq >= 0 && b.en_passant_sq < 64) {
+        h ^= zobrist_ep[b.en_passant_sq % 8];
+    }
     return h;
 }
 
@@ -256,10 +259,15 @@ bool parse_san(const std::string& raw, const Board& b, const std::vector<Move>& 
 
 bool parse_user_move(const std::string& s, const std::vector<Move>& legal, Move& out_move) {
     if (s.size() < 4u) return false;
-    int from = (s[1] - '1') * 8 + (s[0] - 'a');
-    int to = (s[3] - '1') * 8 + (s[2] - 'a');
-    if (from < 0 || from > 63 || to < 0 || to > 63) return false;
-    PieceType promo = (s.size() >= 5u) ? char_to_piece_type(s[4]) : NONE;
+    char c0 = s[0], c1 = s[1], c2 = s[2], c3 = s[3];
+    if (c0 < 'a' || c0 > 'h' || c1 < '1' || c1 > '8' || c2 < 'a' || c2 > 'h' || c3 < '1' || c3 > '8') return false;
+    int from = (c1 - '1') * 8 + (c0 - 'a');
+    int to = (c3 - '1') * 8 + (c2 - 'a');
+    PieceType promo = NONE;
+    if (s.size() >= 5u) {
+        promo = char_to_piece_type(s[4]);
+        if (promo == PAWN || promo == KING || promo == NONE) promo = NONE;
+    }
     for (const auto& m : legal) {
         if (m.from == from && m.to == to && (promo == NONE || m.promotion == promo)) {
             out_move = m; return true;
@@ -290,7 +298,8 @@ void make_move(Board& b, const Move& m) {
         if (ep_capture_sq >= 0 && ep_capture_sq < 64) b.pieces[oc][PAWN] &= ~(1ULL << ep_capture_sq);
     }
     b.pieces[c][moved] &= ~(1ULL << m.from);
-    b.pieces[c][(m.promotion != NONE) ? m.promotion : moved] |= (1ULL << m.to);
+    PieceType promo_idx = (m.promotion != NONE && m.promotion < KING) ? m.promotion : moved;
+    b.pieces[c][promo_idx] |= (1ULL << m.to);
     if (moved == KING && std::abs(m.from - m.to) == 2) {
         int r_from = (m.to > m.from) ? (c == WHITE ? 7 : 63) : (c == WHITE ? 0 : 56);
         int r_to = (m.to > m.from) ? (c == WHITE ? 5 : 61) : (c == WHITE ? 3 : 59);
@@ -358,7 +367,7 @@ void add_pawn_moves(const Board& b, Color c, int sq, uint64_t occ, uint64_t opp,
         } else {
             m.push_back({sq, target_sq, NONE, 0});
             int double_target = sq + 2 * f;
-            if (sq / 8 == (c == WHITE ? 1 : 6) && !(occ & (1ULL << target_sq)) && !(occ & (1ULL << double_target))) m.push_back({sq, double_target, NONE, 0});
+            if (sq / 8 == (c == WHITE ? 1 : 6) && !(occ & (1ULL << double_target))) m.push_back({sq, double_target, NONE, 0});
         }
     }
     uint64_t att = (c == WHITE ? (shift_ne(1ULL << sq) | shift_nw(1ULL << sq)) : (shift_se(1ULL << sq) | shift_sw(1ULL << sq)));
@@ -446,7 +455,8 @@ int alpha_beta(Board& b, int d, int a, int beta, TranspositionTable& tt, int ply
     }
     score_moves(b, moves, tt_move, ply);
     Move best_move = moves[0];
-    for (const auto& m : moves) {
+    for (size_t i = 0; i < moves.size(); ++i) {
+        const auto& m = moves[i];
         Board next = b; make_move(next, m);
         int s = -alpha_beta(next, d - 1, -beta, -a, tt, ply + 1);
         if (s >= beta) {
@@ -454,6 +464,7 @@ int alpha_beta(Board& b, int d, int a, int beta, TranspositionTable& tt, int ply
             if (b.piece_at(m.to, &enemy) == NONE) {
                 killer_moves[1][ply % 128] = killer_moves[0][ply % 128];
                 killer_moves[0][ply % 128] = m;
+                history_table[b.side][b.piece_at(m.from, &b.side)][m.to] += d * d;
             }
             return beta;
         }
