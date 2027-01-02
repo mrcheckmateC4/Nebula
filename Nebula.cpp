@@ -288,27 +288,30 @@ std::string move_to_uci(const Move& m) {
 }
 
 void make_move(Board& b, const Move& m) {
-    Color c = b.side;
-    Color oc = (c == WHITE ? BLACK : WHITE);
-    PieceType moved = b.piece_at(m.from, &c);
-    PieceType captured = b.piece_at(m.to, &oc);
-    if (captured != NONE) b.pieces[oc][captured] &= ~(1ULL << m.to);
+    Color mover_color = b.side;
+    Color opponent_color = (mover_color == WHITE ? BLACK : WHITE);
+    Color temp_color = WHITE;
+    PieceType moved = b.piece_at(m.from, &temp_color);
+    if (moved == NONE || moved >= 6) return;
+    PieceType captured = b.piece_at(m.to, &temp_color);
+    if (captured != NONE) b.pieces[opponent_color][captured] &= ~(1ULL << m.to);
     if (moved == PAWN && m.to == b.en_passant_sq) {
-        int ep_capture_sq = m.to + (c == WHITE ? -8 : 8);
-        if (ep_capture_sq >= 0 && ep_capture_sq < 64) b.pieces[oc][PAWN] &= ~(1ULL << ep_capture_sq);
+        int ep_capture_sq = m.to + (mover_color == WHITE ? -8 : 8);
+        if (ep_capture_sq >= 0 && ep_capture_sq < 64) b.pieces[opponent_color][PAWN] &= ~(1ULL << ep_capture_sq);
     }
-    b.pieces[c][moved] &= ~(1ULL << m.from);
+    b.pieces[mover_color][moved] &= ~(1ULL << m.from);
     PieceType promo_idx = (m.promotion != NONE && m.promotion < KING) ? m.promotion : moved;
-    b.pieces[c][promo_idx] |= (1ULL << m.to);
+    if (promo_idx >= 6) promo_idx = PAWN;
+    b.pieces[mover_color][promo_idx] |= (1ULL << m.to);
     if (moved == KING && std::abs(m.from - m.to) == 2) {
-        int r_from = (m.to > m.from) ? (c == WHITE ? 7 : 63) : (c == WHITE ? 0 : 56);
-        int r_to = (m.to > m.from) ? (c == WHITE ? 5 : 61) : (c == WHITE ? 3 : 59);
-        b.pieces[c][ROOK] &= ~(1ULL << r_from);
-        b.pieces[c][ROOK] |= (1ULL << r_to);
+        int r_from = (m.to > m.from) ? (mover_color == WHITE ? 7 : 63) : (mover_color == WHITE ? 0 : 56);
+        int r_to = (m.to > m.from) ? (mover_color == WHITE ? 5 : 61) : (mover_color == WHITE ? 3 : 59);
+        b.pieces[mover_color][ROOK] &= ~(1ULL << r_from);
+        b.pieces[mover_color][ROOK] |= (1ULL << r_to);
     }
     b.en_passant_sq = (moved == PAWN && std::abs(m.from - m.to) == 16) ? (m.from + m.to) / 2 : -1;
-    b.castling_rights &= (c == WHITE ? 0xC : 0x3);
-    b.side = oc;
+    b.castling_rights &= (mover_color == WHITE ? 0xC : 0x3);
+    b.side = opponent_color;
     b.ply++;
     b.zobrist_key = compute_hash(b);
 }
@@ -453,6 +456,21 @@ int alpha_beta(Board& b, int d, int a, int beta, TranspositionTable& tt, int ply
         }
         return 0;
     }
+    if (d >= 3 && !is_square_attacked(b, ctzll(b.pieces[b.side][KING]), b.side == WHITE ? BLACK : WHITE)) {
+        int static_eval = evaluate(b);
+        if (static_eval >= beta) {
+            int R = 2 + d / 4;
+            Board null_b = b;
+            int old_ep = null_b.en_passant_sq;
+            null_b.side = (b.side == WHITE ? BLACK : WHITE);
+            null_b.en_passant_sq = -1;
+            null_b.ply++;
+            null_b.zobrist_key ^= zobrist_side;
+            if (old_ep >= 0 && old_ep < 64) null_b.zobrist_key ^= zobrist_ep[old_ep % 8];
+            int null_score = -alpha_beta(null_b, d - R - 1, -beta, -beta + 1, tt, ply + 1);
+            if (null_score >= beta) return beta;
+        }
+    }
     score_moves(b, moves, tt_move, ply);
     Move best_move = moves[0];
     for (size_t i = 0; i < moves.size(); ++i) {
@@ -464,7 +482,8 @@ int alpha_beta(Board& b, int d, int a, int beta, TranspositionTable& tt, int ply
             if (b.piece_at(m.to, &enemy) == NONE) {
                 killer_moves[1][ply % 128] = killer_moves[0][ply % 128];
                 killer_moves[0][ply % 128] = m;
-                history_table[b.side][b.piece_at(m.from, &b.side)][m.to] += d * d;
+                Color own = b.side; PieceType mover = b.piece_at(m.from, &own);
+                history_table[b.side][mover][m.to] += d * d;
             }
             return beta;
         }
